@@ -21,7 +21,8 @@
 │       ├── globals.css
 │       ├── layout.tsx
 │       └── page.tsx          # トップページ
-└── package.json
+├── package.json
+└── vercel.json               # Vercel デプロイ設定（東京リージョン: hnd1）
 ```
 
 ## 開発コマンド
@@ -50,3 +51,20 @@ npm start
 ```bash
 cp .env.example .env.local
 ```
+
+## デプロイ（Vercel / GitHub 連携）
+
+本リポジトリは Vercel の GitHub 連携でそのまま公開できる構成になっています（`vercel.json` で東京リージョン `hnd1`、`package.json` で Node.js `22.x` を指定）。
+
+### 初回公開手順
+
+1. [Vercel](https://vercel.com/new) に GitHub アカウントでログインする
+2. **Import Git Repository** から `RyutaKojima/kabu-log-folio` を選択する
+3. Framework Preset が **Next.js** と自動認識されていることを確認し、設定はそのままで **Deploy** をクリックする
+
+### 自動デプロイの挙動
+
+- `main` ブランチへのマージ／プッシュ：本番環境（Production）へ自動デプロイ
+- PR の作成／更新：プレビュー環境（Preview URL）を自動発行
+
+> **補足**: 将来 Supabase 等を導入した際は、Vercel の **Project Settings → Environment Variables** に `.env.example` の環境変数を登録してください。
