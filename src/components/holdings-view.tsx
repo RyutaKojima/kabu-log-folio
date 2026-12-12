@@ -27,10 +27,18 @@ import type {
   Holding,
   LiveQuotesResponse,
   Market,
+  SectorLookupResponse,
+  WatchlistItem,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PortfolioAnalytics } from "./portfolio-analytics";
 import { StockPriceChart } from "./stock-price-chart";
+import {
+  WatchlistPanel,
+  computeWatchlistReachedCount,
+} from "./watchlist-panel";
+
+type HoldingsSectionTab = "holdings" | "watchlist";
 
 type SortField =
   | "value"
@@ -52,10 +60,15 @@ const SECTOR_SUGGESTIONS = [
   "自動車・輸送機",
   "ヘルスケア",
   "生活必需品",
+  "一般消費財",
+  "資本財・サービス",
+  "素材・化学",
   "エネルギー・資源",
   "不動産・REIT",
+  "公益事業",
   "インデックス（全世界）",
   "インデックス（米国）",
+  "インデックス（国内）",
   "高配当ETF",
 ];
 
@@ -141,18 +154,21 @@ export function HoldingsView() {
     dividends,
     dividendForecasts,
     symbolNotes,
+    watchlist,
     usdJpyRate,
     lastQuotesUpdatedAt,
     privacyMode,
     dataMode,
     updateHoldingAvgFxRate,
     applyLiveQuotes,
+    applySectorUpdates,
     addHolding,
     updateHolding,
     deleteHolding,
     upsertSymbolNote,
   } = usePortfolio();
 
+  const [sectionTab, setSectionTab] = useState<HoldingsSectionTab>("holdings");
   const [groupMode, setGroupMode] = useState<GroupMode>("account");
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
   const [accountFilter, setAccountFilter] = useState<"ALL" | AccountType>(
@@ -165,8 +181,9 @@ export function HoldingsView() {
   const [editingAcqFxId, setEditingAcqFxId] = useState<string | null>(null);
   const [acqFxDraft, setAcqFxDraft] = useState("");
 
-  // B1: Live Quotes Refresh state
+  // B1 & #8: Live Quotes & Sector Auto-fill state
   const [isUpdatingQuotes, setIsUpdatingQuotes] = useState(false);
+  const [isAutoFillingSectors, setIsAutoFillingSectors] = useState(false);
   const [quoteStatusMsg, setQuoteStatusMsg] = useState<{
     tone: "ok" | "warn" | "error";
     text: string;
@@ -576,6 +593,16 @@ export function HoldingsView() {
     setEditingAcqFxId(null);
   };
 
+  const unclassifiedSectorCount = useMemo(
+    () => holdings.filter((h) => !h.sector?.trim()).length,
+    [holdings],
+  );
+
+  const watchlistReachedCount = useMemo(
+    () => computeWatchlistReachedCount(watchlist),
+    [watchlist],
+  );
+
   const handleRefreshQuotes = async () => {
     if (isUpdatingQuotes) return;
     setIsUpdatingQuotes(true);
@@ -593,6 +620,16 @@ export function HoldingsView() {
           }
         }
       }
+      for (const w of watchlist) {
+        if ((w.market === "JP" || w.market === "US") && w.symbol.trim()) {
+          const sym = w.symbol.trim().toUpperCase();
+          const key = `${w.market}|${sym}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            items.push({ symbol: sym, market: w.market });
+          }
+        }
+      }
 
       const res = await fetch("/api/quotes", {
         method: "POST",
@@ -604,17 +641,18 @@ export function HoldingsView() {
         throw new Error(`HTTP ${res.status}`);
       }
       const data = (await res.json()) as LiveQuotesResponse;
-      const { updatedHoldingsCount, updatedFx } = applyLiveQuotes(
-        data.quotes ?? [],
-        data.usdJpy?.rate,
-        data.fetchedAt,
-      );
+      const { updatedHoldingsCount, updatedWatchlistCount, updatedFx } =
+        applyLiveQuotes(data.quotes ?? [], data.usdJpy?.rate, data.fetchedAt);
 
       const failedCount = (data.quotes ?? []).filter(
         (q) => q.status === "error",
       ).length;
 
-      if (updatedHoldingsCount === 0 && !updatedFx) {
+      if (
+        updatedHoldingsCount === 0 &&
+        updatedWatchlistCount === 0 &&
+        !updatedFx
+      ) {
         setQuoteStatusMsg({
           tone: "warn",
           text:
@@ -625,7 +663,10 @@ export function HoldingsView() {
       } else {
         const parts: string[] = [];
         if (updatedHoldingsCount > 0) {
-          parts.push(`保有ポジション ${updatedHoldingsCount}件の現在値を更新`);
+          parts.push(`保有 ${updatedHoldingsCount}件`);
+        }
+        if (updatedWatchlistCount > 0) {
+          parts.push(`ウォッチ ${updatedWatchlistCount}件`);
         }
         if (updatedFx && data.usdJpy) {
           parts.push(`USD/JPY ¥${data.usdJpy.rate.toFixed(2)}`);
@@ -635,8 +676,10 @@ export function HoldingsView() {
         }
         setQuoteStatusMsg({
           tone: failedCount > 0 ? "warn" : "ok",
-          text: `${parts.join("・")}しました${
-            portfolioTotals.fundCount > 0 ? "（投資信託はCSVまたは手動編集で更新）" : ""
+          text: `${parts.join("・")}を最新値に更新しました${
+            portfolioTotals.fundCount > 0
+              ? "（投資信託はCSVまたは手動編集で更新）"
+              : ""
           }。`,
         });
       }
@@ -648,6 +691,121 @@ export function HoldingsView() {
     } finally {
       setIsUpdatingQuotes(false);
     }
+  };
+
+  const handleAutoFillSectors = async () => {
+    if (isAutoFillingSectors) return;
+    const targets: Array<{
+      key: string;
+      symbol: string;
+      market: Market;
+      name: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const h of holdings) {
+      if (h.sector?.trim()) continue;
+      const key = getDividendSymbolKey(h);
+      if (!key || seen.has(`${h.market}|${key}`)) continue;
+      seen.add(`${h.market}|${key}`);
+      targets.push({ key, symbol: h.symbol, market: h.market, name: h.name });
+    }
+    for (const w of watchlist) {
+      if (w.sector?.trim()) continue;
+      const key = getDividendSymbolKey(w);
+      if (!key || seen.has(`${w.market}|${key}`)) continue;
+      seen.add(`${w.market}|${key}`);
+      targets.push({ key, symbol: w.symbol, market: w.market, name: w.name });
+    }
+
+    if (targets.length === 0) {
+      setQuoteStatusMsg({
+        tone: "ok",
+        text: "すべての保有・ウォッチ銘柄にセクターが設定済みです（個別に変更する場合は各銘柄の「編集」から修正できます）。",
+      });
+      return;
+    }
+
+    setIsAutoFillingSectors(true);
+    setQuoteStatusMsg(null);
+    try {
+      const res = await fetch("/api/sector-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: targets }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as SectorLookupResponse;
+      const updates = (data.results ?? [])
+        .filter((r) => r.status === "ok" && r.sector)
+        .map((r) => ({ key: r.key, sector: r.sector as string }));
+
+      const { updatedHoldingsCount, updatedWatchlistCount } =
+        applySectorUpdates(updates, { overwriteExisting: false });
+
+      if (updatedHoldingsCount === 0 && updatedWatchlistCount === 0) {
+        setQuoteStatusMsg({
+          tone: "warn",
+          text: "セクター情報を自動判別できる銘柄がありませんでした。必要に応じて各銘柄の編集から設定してください。",
+        });
+      } else {
+        const parts: string[] = [];
+        if (updatedHoldingsCount > 0) {
+          parts.push(`保有 ${updatedHoldingsCount}件`);
+        }
+        if (updatedWatchlistCount > 0) {
+          parts.push(`ウォッチ ${updatedWatchlistCount}件`);
+        }
+        setQuoteStatusMsg({
+          tone: "ok",
+          text: `${parts.join("・")}のセクター（業種）を自動補完しました。構成比グラフの「セクター」タブで確認できます。`,
+        });
+      }
+    } catch {
+      setQuoteStatusMsg({
+        tone: "error",
+        text: "セクター情報の取得中にエラーが発生しました。",
+      });
+    } finally {
+      setIsAutoFillingSectors(false);
+    }
+  };
+
+  const handleConvertWatchlistToHolding = (item: WatchlistItem) => {
+    const priceStr =
+      typeof item.currentPrice === "number"
+        ? String(item.currentPrice)
+        : typeof item.targetBuyPrice === "number"
+          ? String(item.targetBuyPrice)
+          : "";
+    setHoldingForm({
+      editingId: null,
+      market: item.market,
+      accountType: "NISA_GROWTH",
+      symbol: item.symbol,
+      name: item.name,
+      quantity: "",
+      avgCost: priceStr,
+      currentPrice: priceStr,
+      avgFxRate: "",
+      sector: item.sector ?? "",
+      dividendMethod: "",
+    });
+    if (item.memo?.trim()) {
+      const symKey = getDividendSymbolKey(item);
+      if (!symbolNotes[symKey]) {
+        upsertSymbolNote({
+          symbolKey: symKey,
+          thesis: item.memo.trim(),
+          updatedAt: new Date().toISOString().slice(0, 10),
+        });
+      }
+    }
+    setSectionTab("holdings");
+    setHoldingFormError(null);
+    setHoldingModalOpen(true);
   };
 
   const openCreateHoldingModal = () => {
@@ -803,22 +961,24 @@ export function HoldingsView() {
   const isTotalPositive = portfolioTotals.totalPnlJpy >= 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Page Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
-            保有銘柄一覧
+            {sectionTab === "holdings" ? "保有銘柄一覧" : "ウォッチリスト"}
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            日本株・米国株・投資信託の保有残高と評価損益を口座区分ごと・銘柄合算で確認できます。
+            {sectionTab === "holdings"
+              ? "日本株・米国株・投資信託の保有残高と評価損益を口座区分ごと・銘柄合算で確認できます。"
+              : "購入を検討している注目銘柄の現在値・想定利回りと目標買値（指値目安）を管理できます。"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             id="holdings-refresh-quotes"
-            onClick={handleRefreshQuotes}
+            onClick={() => void handleRefreshQuotes()}
             disabled={isUpdatingQuotes}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:bg-subtle disabled:opacity-60 sm:text-sm"
           >
@@ -839,52 +999,144 @@ export function HoldingsView() {
             </svg>
             {isUpdatingQuotes ? "更新中..." : "株価・為替を更新"}
           </button>
-          <button
-            type="button"
-            id="holdings-add-manual"
-            onClick={openCreateHoldingModal}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:bg-subtle sm:text-sm"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-4 w-4"
-              aria-hidden="true"
-            >
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            手動追加
-          </button>
-          <Link
-            id="holdings-go-import"
-            href="/import"
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover sm:text-sm"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="h-4 w-4"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-            CSV取込
-          </Link>
+          {sectionTab === "holdings" && (
+            <>
+              <button
+                type="button"
+                id="holdings-autofill-sectors"
+                onClick={() => void handleAutoFillSectors()}
+                disabled={isAutoFillingSectors}
+                title="未設定のセクター（業種）を市場データから一括で自動補完します"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:bg-subtle hover:text-ink disabled:opacity-60 sm:text-sm"
+              >
+                {isAutoFillingSectors
+                  ? "セクター取得中..."
+                  : unclassifiedSectorCount > 0
+                    ? `セクター自動補完 (${unclassifiedSectorCount})`
+                    : "セクター自動補完"}
+              </button>
+              <button
+                type="button"
+                id="holdings-add-manual"
+                onClick={openCreateHoldingModal}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:bg-subtle sm:text-sm"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                >
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                手動追加
+              </button>
+              <Link
+                id="holdings-go-import"
+                href="/import"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover sm:text-sm"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                CSV取込
+              </Link>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Live Quote Refresh Feedback Banner */}
+      {/* Section Switcher: Holdings vs Watchlist */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="保有銘柄とウォッチリストの切り替え"
+          className="inline-flex rounded-xl border border-hairline bg-card p-1 shadow-2xs"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="tab-holdings-main"
+            aria-selected={sectionTab === "holdings"}
+            onClick={() => setSectionTab("holdings")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+              sectionTab === "holdings"
+                ? "bg-brand text-white"
+                : "text-ink-secondary hover:text-ink"
+            }`}
+          >
+            <span>保有中</span>
+            <span
+              className={`tabular-nums rounded-full px-1.5 py-0.25 text-[11px] ${
+                sectionTab === "holdings"
+                  ? "bg-white/20 text-white"
+                  : "bg-subtle text-ink-muted"
+              }`}
+            >
+              {holdings.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-watchlist-main"
+            aria-selected={sectionTab === "watchlist"}
+            onClick={() => setSectionTab("watchlist")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+              sectionTab === "watchlist"
+                ? "bg-brand text-white"
+                : "text-ink-secondary hover:text-ink"
+            }`}
+          >
+            <span>ウォッチリスト</span>
+            <span
+              className={`tabular-nums rounded-full px-1.5 py-0.25 text-[11px] ${
+                sectionTab === "watchlist"
+                  ? "bg-white/20 text-white"
+                  : "bg-subtle text-ink-muted"
+              }`}
+            >
+              {watchlist.length}
+            </span>
+            {watchlistReachedCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.25 text-[10px] font-bold ${
+                  sectionTab === "watchlist"
+                    ? "bg-emerald-300 text-slate-900"
+                    : "bg-emerald-50 text-emerald-800"
+                }`}
+              >
+                目標到達 {watchlistReachedCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <Link
+          href="/analytics"
+          className="text-xs font-semibold text-brand hover:underline"
+        >
+          資産推移・新NISA枠・損出し試算を見る →
+        </Link>
+      </div>
+
+      {/* Live Quote / Sector Refresh Feedback Banner */}
       {quoteStatusMsg && (
         <div
           className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
@@ -907,187 +1159,207 @@ export function HoldingsView() {
         </div>
       )}
 
-      {/* Portfolio Summary */}
-      <section
-        aria-label="ポートフォリオサマリー"
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
-      >
-        <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs sm:col-span-2 lg:col-span-1">
-          <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
-            <span>評価額合計（円換算）</span>
-            <span className="tabular-nums">1 USD = ¥{usdJpyRate.toFixed(2)}</span>
-          </div>
-          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
-            {formatJpyMasked(portfolioTotals.totalValueJpy, privacyMode)}
-          </div>
-          {portfolioTotals.dayTrackedCount > 0 && (
-            <div className="tabular-nums mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-ink-muted">前日比</span>
-              <span
-                className={`font-semibold ${
-                  portfolioTotals.totalDayPnlJpy >= 0 ? "text-gain" : "text-loss"
+      {sectionTab === "watchlist" ? (
+        <WatchlistPanel
+          onConvertToHolding={handleConvertWatchlistToHolding}
+          onRefreshAllQuotes={() => void handleRefreshQuotes()}
+          isUpdatingQuotes={isUpdatingQuotes}
+        />
+      ) : (
+        <>
+          {/* Portfolio Summary */}
+          <section
+            aria-label="ポートフォリオサマリー"
+            className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+          >
+            <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs sm:col-span-2 lg:col-span-1">
+              <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
+                <span>評価額合計（円換算）</span>
+                <span className="tabular-nums">
+                  1 USD = ¥{usdJpyRate.toFixed(2)}
+                </span>
+              </div>
+              <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+                {formatJpyMasked(portfolioTotals.totalValueJpy, privacyMode)}
+              </div>
+              {portfolioTotals.dayTrackedCount > 0 && (
+                <div className="tabular-nums mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-ink-muted">前日比</span>
+                  <span
+                    className={`font-semibold ${
+                      portfolioTotals.totalDayPnlJpy >= 0
+                        ? "text-gain"
+                        : "text-loss"
+                    }`}
+                  >
+                    {formatJpyMasked(
+                      portfolioTotals.totalDayPnlJpy,
+                      privacyMode,
+                      true,
+                    )}{" "}
+                    ({formatPercent(portfolioTotals.totalDayPnlRatio)})
+                  </span>
+                  {lastQuotesUpdatedAt && (
+                    <span className="text-[10px] text-ink-muted">
+                      ・{formatDateTimeJP(lastQuotesUpdatedAt)}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="mt-4">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-subtle">
+                  <div
+                    className="bg-brand transition-all"
+                    style={{ width: `${portfolioTotals.jpRatio * 100}%` }}
+                    title="日本株"
+                  />
+                  <div
+                    className="bg-sky-500 transition-all"
+                    style={{ width: `${portfolioTotals.usRatio * 100}%` }}
+                    title="米国株"
+                  />
+                  <div
+                    className="bg-teal-600 transition-all"
+                    style={{ width: `${portfolioTotals.fundRatio * 100}%` }}
+                    title="投資信託"
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+                  {portfolioTotals.jpCount > 0 && (
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-brand" />
+                      日本株{" "}
+                      <strong className="tabular-nums font-semibold text-ink">
+                        {(portfolioTotals.jpRatio * 100).toFixed(1)}%
+                      </strong>
+                    </span>
+                  )}
+                  {portfolioTotals.usCount > 0 && (
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-sky-500" />
+                      米国株{" "}
+                      <strong className="tabular-nums font-semibold text-ink">
+                        {(portfolioTotals.usRatio * 100).toFixed(1)}%
+                      </strong>
+                    </span>
+                  )}
+                  {portfolioTotals.fundCount > 0 && (
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-teal-600" />
+                      投資信託{" "}
+                      <strong className="tabular-nums font-semibold text-ink">
+                        {(portfolioTotals.fundRatio * 100).toFixed(1)}%
+                      </strong>
+                    </span>
+                  )}
+                  {holdings.length === 0 && (
+                    <span className="text-ink-muted">保有データなし</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
+              <div className="text-xs font-medium text-ink-muted">
+                評価損益合計（円換算）
+              </div>
+              <div
+                className={`tabular-nums mt-2 text-2xl font-bold tracking-tight ${
+                  isTotalPositive ? "text-gain" : "text-loss"
                 }`}
               >
                 {formatJpyMasked(
-                  portfolioTotals.totalDayPnlJpy,
+                  portfolioTotals.totalPnlJpy,
                   privacyMode,
                   true,
-                )}{" "}
-                ({formatPercent(portfolioTotals.totalDayPnlRatio)})
-              </span>
-              {lastQuotesUpdatedAt && (
-                <span className="text-[10px] text-ink-muted">
-                  ・{formatDateTimeJP(lastQuotesUpdatedAt)}
-                </span>
-              )}
-            </div>
-          )}
-          <div className="mt-4">
-            <div className="flex h-2 w-full overflow-hidden rounded-full bg-subtle">
-              <div
-                className="bg-brand transition-all"
-                style={{ width: `${portfolioTotals.jpRatio * 100}%` }}
-                title="日本株"
-              />
-              <div
-                className="bg-sky-500 transition-all"
-                style={{ width: `${portfolioTotals.usRatio * 100}%` }}
-                title="米国株"
-              />
-              <div
-                className="bg-teal-600 transition-all"
-                style={{ width: `${portfolioTotals.fundRatio * 100}%` }}
-                title="投資信託"
-              />
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
-              {portfolioTotals.jpCount > 0 && (
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-brand" />
-                  日本株{" "}
-                  <strong className="tabular-nums font-semibold text-ink">
-                    {(portfolioTotals.jpRatio * 100).toFixed(1)}%
-                  </strong>
-                </span>
-              )}
-              {portfolioTotals.usCount > 0 && (
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-sky-500" />
-                  米国株{" "}
-                  <strong className="tabular-nums font-semibold text-ink">
-                    {(portfolioTotals.usRatio * 100).toFixed(1)}%
-                  </strong>
-                </span>
-              )}
-              {portfolioTotals.fundCount > 0 && (
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-teal-600" />
-                  投資信託{" "}
-                  <strong className="tabular-nums font-semibold text-ink">
-                    {(portfolioTotals.fundRatio * 100).toFixed(1)}%
-                  </strong>
-                </span>
-              )}
-              {holdings.length === 0 && (
-                <span className="text-ink-muted">保有データなし</span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
-          <div className="text-xs font-medium text-ink-muted">
-            評価損益合計（円換算）
-          </div>
-          <div
-            className={`tabular-nums mt-2 text-2xl font-bold tracking-tight ${
-              isTotalPositive ? "text-gain" : "text-loss"
-            }`}
-          >
-            {formatJpyMasked(portfolioTotals.totalPnlJpy, privacyMode, true)}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <span
-              className={`tabular-nums inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${
-                isTotalPositive
-                  ? "bg-gain-bg text-gain"
-                  : "bg-loss-bg text-loss"
-              }`}
-            >
-              {formatPercent(portfolioTotals.totalPnlRatio)}
-            </span>
-            <span className="text-xs text-ink-muted">取得総額比</span>
-          </div>
-          {portfolioTotals.hasAnyFxBreakdown && (
-            <div className="tabular-nums mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-hairline pt-2 text-[11px] text-ink-secondary">
-              <span>
-                株価損益{" "}
-                <strong
-                  className={
-                    portfolioTotals.totalPricePnlJpy >= 0
-                      ? "text-gain"
-                      : "text-loss"
-                  }
+                )}
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <span
+                  className={`tabular-nums inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${
+                    isTotalPositive
+                      ? "bg-gain-bg text-gain"
+                      : "bg-loss-bg text-loss"
+                  }`}
                 >
-                  {formatJpyMasked(
-                    portfolioTotals.totalPricePnlJpy,
-                    privacyMode,
-                    true,
-                  )}
-                </strong>
-              </span>
-              <span>
-                為替損益{" "}
-                <strong
-                  className={
-                    portfolioTotals.totalFxPnlJpy >= 0
-                      ? "text-gain"
-                      : "text-loss"
-                  }
-                >
-                  {formatJpyMasked(
-                    portfolioTotals.totalFxPnlJpy,
-                    privacyMode,
-                    true,
-                  )}
-                </strong>
-              </span>
+                  {formatPercent(portfolioTotals.totalPnlRatio)}
+                </span>
+                <span className="text-xs text-ink-muted">取得総額比</span>
+              </div>
+              {portfolioTotals.hasAnyFxBreakdown && (
+                <div className="tabular-nums mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-hairline pt-2 text-[11px] text-ink-secondary">
+                  <span>
+                    株価損益{" "}
+                    <strong
+                      className={
+                        portfolioTotals.totalPricePnlJpy >= 0
+                          ? "text-gain"
+                          : "text-loss"
+                      }
+                    >
+                      {formatJpyMasked(
+                        portfolioTotals.totalPricePnlJpy,
+                        privacyMode,
+                        true,
+                      )}
+                    </strong>
+                  </span>
+                  <span>
+                    為替損益{" "}
+                    <strong
+                      className={
+                        portfolioTotals.totalFxPnlJpy >= 0
+                          ? "text-gain"
+                          : "text-loss"
+                      }
+                    >
+                      {formatJpyMasked(
+                        portfolioTotals.totalFxPnlJpy,
+                        privacyMode,
+                        true,
+                      )}
+                    </strong>
+                  </span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
-          <div className="text-xs font-medium text-ink-muted">
-            取得総額・保有内訳
-          </div>
-          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
-            {formatJpyMasked(portfolioTotals.totalCostJpy, privacyMode)}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
-            <span className="tabular-nums font-medium text-ink">
-              {groupMode === "symbol"
-                ? `全 ${portfolioTotals.uniqueSymbolCount} 銘柄（${holdings.length}口座）`
-                : `全 ${holdings.length} ポジション`}
-            </span>
-            <span className="tabular-nums text-ink-muted">
-              日本株 {portfolioTotals.jpCount} / 米国株 {portfolioTotals.usCount} / 投信 {portfolioTotals.fundCount}
-            </span>
-          </div>
-        </div>
-      </section>
+            <div className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
+              <div className="text-xs font-medium text-ink-muted">
+                取得総額・保有内訳
+              </div>
+              <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
+                {formatJpyMasked(portfolioTotals.totalCostJpy, privacyMode)}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+                <span className="tabular-nums font-medium text-ink">
+                  {groupMode === "symbol"
+                    ? `全 ${portfolioTotals.uniqueSymbolCount} 銘柄（${holdings.length}口座）`
+                    : `全 ${holdings.length} ポジション`}
+                </span>
+                <span className="tabular-nums text-ink-muted">
+                  日本株 {portfolioTotals.jpCount} / 米国株{" "}
+                  {portfolioTotals.usCount} / 投信 {portfolioTotals.fundCount}
+                </span>
+              </div>
+            </div>
+          </section>
 
-      {/* Portfolio Analytics (Total Return + Allocation Donut) */}
-      <PortfolioAnalytics
-        holdings={holdings}
-        trades={trades}
-        dividends={dividends}
-        usdJpyRate={usdJpyRate}
-        derivedFxMap={derivedFxMap}
-        totalCostJpy={portfolioTotals.totalCostJpy}
-        totalValueJpy={portfolioTotals.totalValueJpy}
-        totalPnlJpy={portfolioTotals.totalPnlJpy}
-        privacyMode={privacyMode}
-      />
+          {/* Portfolio Analytics (Total Return + Allocation Donut) */}
+          <PortfolioAnalytics
+            holdings={holdings}
+            trades={trades}
+            dividends={dividends}
+            usdJpyRate={usdJpyRate}
+            derivedFxMap={derivedFxMap}
+            totalCostJpy={portfolioTotals.totalCostJpy}
+            totalValueJpy={portfolioTotals.totalValueJpy}
+            totalPnlJpy={portfolioTotals.totalPnlJpy}
+            privacyMode={privacyMode}
+            unclassifiedSectorCount={unclassifiedSectorCount}
+            onAutoFillSectors={() => void handleAutoFillSectors()}
+            isAutoFillingSectors={isAutoFillingSectors}
+          />
 
       {/* Filter & Search Bar */}
       <section
@@ -2350,6 +2622,8 @@ export function HoldingsView() {
           </div>
         );
       })()}
+        </>
+      )}
 
       {/* Manual Holding Create / Edit Modal */}
       {holdingModalOpen && (

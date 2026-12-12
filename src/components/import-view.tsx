@@ -35,6 +35,7 @@ import type {
   ParsedCsvResult,
   Trade,
 } from "@/lib/types";
+import { GenerationSnapshotList } from "./generation-snapshot-list";
 
 const CSV_KIND_LABELS: Record<CsvImportKind, string> = {
   SBI_HOLDINGS: "SBI証券 保有証券CSV（SaveFile）",
@@ -1492,10 +1493,10 @@ export function ImportView() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-sm font-bold text-ink">
-              全データのバックアップ / 復元（JSON）
+              全データのバックアップ / 復元（JSON ＆ ローカル世代履歴）
             </h2>
             <p className="mt-1 text-xs text-ink-secondary">
-              保有銘柄・売買記録・配当実績・予想配当・投資ノート・為替レートを1つのJSONファイルに書き出し、別端末やブラウザへ復元できます。
+              保有銘柄・ウォッチリスト・売買記録・配当実績・投資ノート・NISA枠設定を1つのJSONファイルに書き出し、別端末やブラウザへ復元できます。
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1535,7 +1536,7 @@ export function ImportView() {
                   if (res.ok) {
                     setBackupNotice({
                       tone: "ok",
-                      text: `復元しました（保有 ${res.counts.holdings}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件）。`,
+                      text: `復元しました（保有 ${res.counts.holdings}件・ウォッチ ${res.counts.watchlist}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件）。`,
                     });
                   } else {
                     setBackupNotice({ tone: "error", text: res.error });
@@ -1565,6 +1566,11 @@ export function ImportView() {
             {backupNotice.text}
           </div>
         )}
+        <div className="mt-4">
+          <GenerationSnapshotList
+            onRestored={(msg) => setBackupNotice({ tone: "ok", text: msg })}
+          />
+        </div>
       </section>
     </div>
   );

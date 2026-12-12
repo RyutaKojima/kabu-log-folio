@@ -3,7 +3,9 @@ import type {
   DividendRecord,
   Holding,
   ImportHistoryItem,
+  PortfolioSnapshotPoint,
   Trade,
+  WatchlistItem,
 } from "./types";
 
 export const DEFAULT_USD_JPY_RATE = 154.5;
@@ -619,3 +621,90 @@ export const INITIAL_IMPORT_HISTORY: ImportHistoryItem[] = [
     errorCount: 0,
   },
 ];
+
+export const INITIAL_WATCHLIST: WatchlistItem[] = [
+  {
+    id: "w-8058",
+    symbol: "8058",
+    name: "三菱商事",
+    market: "JP",
+    currency: "JPY",
+    currentPrice: 2540,
+    prevClose: 2575,
+    targetBuyPrice: 2600,
+    annualDividendPerShare: 100,
+    sector: "商社・卸売",
+    memo: "累進配当・自社株買い継続。2,600円以下（利回り3.85%以上）でNISA成長枠にて打診買い検討。",
+    addedAt: "2026-11-20",
+    updatedAt: "2026-12-10",
+  },
+  {
+    id: "w-8766",
+    symbol: "8766",
+    name: "東京海上ホールディングス",
+    market: "JP",
+    currency: "JPY",
+    currentPrice: 5620,
+    prevClose: 5580,
+    targetBuyPrice: 5400,
+    annualDividendPerShare: 172,
+    sector: "金融・銀行",
+    memo: "政策保有株売却による還元強化に注目。押し目5,400円付近を待つ。",
+    addedAt: "2026-11-28",
+    updatedAt: "2026-12-10",
+  },
+  {
+    id: "w-schd",
+    symbol: "SCHD",
+    name: "Schwab U.S. Dividend Equity ETF",
+    market: "US",
+    currency: "USD",
+    currentPrice: 28.4,
+    prevClose: 28.15,
+    targetBuyPrice: 27.5,
+    annualDividendPerShare: 1.02,
+    sector: "高配当ETF",
+    memo: "米国連続増配株ETF。$27.5以下でVOOのサテライトとして追加検討。",
+    addedAt: "2026-12-01",
+    updatedAt: "2026-12-10",
+  },
+];
+
+export const INITIAL_DAILY_SNAPSHOTS: PortfolioSnapshotPoint[] = [
+  {
+    date: "2026-10-15",
+    totalValueJpy: 4380000,
+    totalCostJpy: 4120000,
+    totalPnlJpy: 260000,
+    usdJpyRate: 149.8,
+  },
+  {
+    date: "2026-11-01",
+    totalValueJpy: 4510000,
+    totalCostJpy: 4120000,
+    totalPnlJpy: 390000,
+    usdJpyRate: 152.3,
+  },
+  {
+    date: "2026-11-15",
+    totalValueJpy: 4595000,
+    totalCostJpy: 4120000,
+    totalPnlJpy: 475000,
+    usdJpyRate: 153.9,
+  },
+  {
+    date: "2026-12-01",
+    totalValueJpy: 4660000,
+    totalCostJpy: 4120000,
+    totalPnlJpy: 540000,
+    usdJpyRate: 151.6,
+  },
+  {
+    date: "2026-12-08",
+    totalValueJpy: 4895000,
+    totalCostJpy: 4301000,
+    totalPnlJpy: 594000,
+    usdJpyRate: 153.8,
+  },
+];
+

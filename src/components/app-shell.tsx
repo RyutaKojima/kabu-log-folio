@@ -2,10 +2,21 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { formatDateTimeJP } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { DataMode, ThemeMode } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { GenerationSnapshotList } from "./generation-snapshot-list";
+
+const CLIENT_BOOT_MS = typeof window !== "undefined" ? Date.now() : 0;
+const noopSubscribe = () => () => {};
 
 interface NavItem {
   href: string;
@@ -18,8 +29,8 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   {
     href: "/",
-    label: "保有銘柄一覧",
-    shortLabel: "保有銘柄",
+    label: "保有銘柄・ウォッチ",
+    shortLabel: "保有",
     id: "nav-holdings",
     icon: (active) => (
       <svg
@@ -34,6 +45,28 @@ const NAV_ITEMS: NavItem[] = [
       >
         <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
         <path d="M22 12A10 10 0 0 0 12 2v10z" />
+      </svg>
+    ),
+  },
+  {
+    href: "/analytics",
+    label: "分析・NISA・損益",
+    shortLabel: "分析",
+    id: "nav-analytics",
+    icon: (active) => (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={active ? 2.1 : 1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-5 w-5"
+        aria-hidden="true"
+      >
+        <line x1="18" y1="20" x2="18" y2="10" />
+        <line x1="12" y1="20" x2="12" y2="4" />
+        <line x1="6" y1="20" x2="6" y2="14" />
       </svg>
     ),
   },
@@ -85,7 +118,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     href: "/trades",
     label: "売買記録",
-    shortLabel: "売買記録",
+    shortLabel: "売買",
     id: "nav-trades",
     icon: (active) => (
       <svg
@@ -195,7 +228,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     trades,
     dividends,
     symbolNotes,
+    watchlist,
     usdJpyRate,
+    lastJsonBackupAt,
+    backupReminderDismissedAt,
     privacyMode,
     themeMode,
     dataMode,
@@ -204,9 +240,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     setThemeMode,
     exportBackupJson,
     importBackupJson,
+    dismissBackupReminder,
     clearAllData,
     resetDemoData,
   } = usePortfolio();
+
+  const clientNowMs = useSyncExternalStore(
+    noopSubscribe,
+    () => CLIENT_BOOT_MS,
+    () => 0,
+  );
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [editingFx, setEditingFx] = useState(false);
@@ -283,7 +326,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (result.ok) {
         setBackupFeedback({
           tone: "success",
-          text: `復元しました（保有 ${result.counts.holdings}件 / 売買 ${result.counts.trades}件 / 配当 ${result.counts.dividends}件 / 銘柄メモ ${result.counts.symbolNotes}件）。`,
+          text: `復元しました（保有 ${result.counts.holdings}件 / ウォッチ ${result.counts.watchlist}件 / 売買 ${result.counts.trades}件 / 配当 ${result.counts.dividends}件 / 銘柄メモ ${result.counts.symbolNotes}件）。`,
         });
         flashStatus("バックアップ復元");
       } else {
@@ -331,8 +374,35 @@ export function AppShell({ children }: { children: ReactNode }) {
   const modeMeta = DATA_MODE_META[dataMode];
   const hasRealData =
     dataMode === "real" &&
-    (holdings.length > 0 || trades.length > 0 || dividends.length > 0);
+    (holdings.length > 0 ||
+      trades.length > 0 ||
+      dividends.length > 0 ||
+      watchlist.length > 0);
   const noteCount = Object.keys(symbolNotes).length;
+
+  const backupReminder = (() => {
+    if (clientNowMs <= 0 || !hasRealData) {
+      return { show: false as const, daysSinceBackup: null as number | null };
+    }
+    if (backupReminderDismissedAt) {
+      const dismissedMs = new Date(backupReminderDismissedAt).getTime();
+      if (
+        Number.isFinite(dismissedMs) &&
+        clientNowMs - dismissedMs < 7 * 86_400_000
+      ) {
+        return { show: false as const, daysSinceBackup: null as number | null };
+      }
+    }
+    if (!lastJsonBackupAt) {
+      return { show: true as const, daysSinceBackup: null as number | null };
+    }
+    const lastMs = new Date(lastJsonBackupAt).getTime();
+    if (!Number.isFinite(lastMs)) {
+      return { show: true as const, daysSinceBackup: null as number | null };
+    }
+    const days = Math.floor((clientNowMs - lastMs) / 86_400_000);
+    return { show: days >= 14, daysSinceBackup: days };
+  })();
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
@@ -588,6 +658,47 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-24 sm:px-6 md:px-8 md:py-8">
+          {backupReminder.show && (
+            <div
+              role="region"
+              aria-label="バックアップリマインド"
+              className="mb-5 flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="leading-relaxed">
+                <span className="font-bold">ローカルデータのバックアップ推奨:</span>{" "}
+                {backupReminder.daysSinceBackup === null
+                  ? "実データが登録されていますが、まだJSONバックアップが保存されていません。"
+                  : `前回のJSONバックアップから ${backupReminder.daysSinceBackup}日 経過しています。`}{" "}
+                ブラウザのデータ消去や端末紛失に備えてJSON保存をおすすめします。
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  id="banner-export-backup"
+                  onClick={handleExportBackup}
+                  className="rounded-lg bg-brand px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-brand-hover"
+                >
+                  今すぐJSON保存
+                </button>
+                <button
+                  type="button"
+                  id="banner-open-snapshots"
+                  onClick={openBackupModal}
+                  className="rounded-lg border border-amber-300 bg-white/90 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 transition-colors hover:bg-white"
+                >
+                  世代履歴
+                </button>
+                <button
+                  type="button"
+                  id="banner-dismiss-backup-reminder"
+                  onClick={dismissBackupReminder}
+                  className="rounded-lg px-2 py-1.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100/70"
+                >
+                  あとで（7日間非表示）
+                </button>
+              </div>
+            </div>
+          )}
           {children}
         </main>
       </div>
@@ -597,7 +708,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-label="モバイルメニュー"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-card/95 backdrop-blur md:hidden"
       >
-        <div className="grid h-16 grid-cols-5">
+        <div className="grid h-16 grid-cols-6">
           {NAV_ITEMS.map((item) => {
             const active =
               item.href === "/"
@@ -609,18 +720,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                 id={`mobile-${item.id}`}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors sm:text-[11px] ${
                   active ? "text-brand font-semibold" : "text-ink-muted"
                 }`}
               >
                 {active && (
                   <span
-                    className="absolute top-0 h-0.5 w-10 rounded-b-full bg-brand"
+                    className="absolute top-0 h-0.5 w-8 rounded-b-full bg-brand"
                     aria-hidden="true"
                   />
                 )}
                 {item.icon(active)}
-                <span>{item.shortLabel}</span>
+                <span className="truncate">{item.shortLabel}</span>
               </Link>
             );
           })}
@@ -803,7 +914,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="relative z-10 w-full max-w-md rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6"
+            className="relative z-10 isolate max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
@@ -812,10 +923,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   id="backup-modal-title"
                   className="text-base font-bold text-ink"
                 >
-                  JSONバックアップ / 復元
+                  JSONバックアップ / 世代スナップショット復元
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  端末間のデータ移行やブラウザキャッシュ削除に備えて、全データをJSON形式で保存・復元できます。
+                  端末間の移行やキャッシュ削除に備えたJSON保存と、ブラウザ内（IndexedDB）に自動記録される直近世代からの復元が行えます。
                 </p>
               </div>
               <button
@@ -828,10 +939,23 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
 
-            <div className="tabular-nums mt-4 grid grid-cols-2 gap-2 rounded-xl bg-subtle/70 p-3 text-xs sm:grid-cols-4">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/70 px-3 py-2 text-[11px]">
+              <span className="text-ink-secondary">最終JSONバックアップ</span>
+              <span className="tabular-nums font-semibold text-ink">
+                {lastJsonBackupAt
+                  ? formatDateTimeJP(lastJsonBackupAt)
+                  : "未実施"}
+              </span>
+            </div>
+
+            <div className="tabular-nums mt-3 grid grid-cols-3 gap-2 rounded-xl bg-subtle/70 p-3 text-xs sm:grid-cols-5">
               <div>
                 <div className="text-[10px] text-ink-muted">保有</div>
                 <div className="font-bold text-ink">{holdings.length}件</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-ink-muted">ウォッチ</div>
+                <div className="font-bold text-ink">{watchlist.length}件</div>
               </div>
               <div>
                 <div className="text-[10px] text-ink-muted">売買記録</div>
@@ -893,8 +1017,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               </label>
             </div>
 
+            <div className="mt-4">
+              <GenerationSnapshotList
+                onRestored={() => flashStatus("世代復元")}
+              />
+            </div>
+
             <p className="mt-3 text-[11px] leading-relaxed text-ink-muted">
-              ※ バックアップファイルは端末内にのみ保存され、外部サーバーへは送信されません。
+              ※ バックアップファイルおよび世代スナップショットは端末内にのみ保存され、外部サーバーへは送信されません。
             </p>
           </div>
         </div>
