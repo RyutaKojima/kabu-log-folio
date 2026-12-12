@@ -17,12 +17,15 @@ import {
   SAMPLE_SBI_HOLDINGS_CSV,
   SAMPLE_SBI_TRADES_CSV,
   decodeCsvFile,
+  parseCsvMatrix,
+  parseHoldingsWithManualMapping,
   parseSbiHoldingsCsv,
   parseSbiTradesCsv,
 } from "@/lib/sbi-csv-parser";
 import type {
   CsvImportKind,
   Holding,
+  HoldingsColumnMapping,
   ParsedCsvResult,
   Trade,
 } from "@/lib/types";
@@ -31,30 +34,56 @@ type ActivePreview =
   | {
       kind: "SBI_TRADES";
       fileName: string;
+      rawText: string;
+      encoding: string;
       result: ParsedCsvResult<Trade>;
     }
   | {
       kind: "SBI_HOLDINGS";
       fileName: string;
+      rawText: string;
+      encoding: string;
       result: ParsedCsvResult<Holding>;
     };
+
+function buildDefaultMapping(text: string): HoldingsColumnMapping {
+  const matrix = parseCsvMatrix(text);
+  const candidateRow = matrix.findIndex((cols) => cols.filter(Boolean).length >= 4);
+  const headerRowIndex = candidateRow >= 0 ? candidateRow : 0;
+  return {
+    headerRowIndex,
+    symbolCol: 0,
+    nameCol: -1,
+    quantityCol: 2,
+    avgCostCol: 3,
+    currentPriceCol: 4,
+    accountCol: -1,
+    marketCol: -1,
+    currencyCol: -1,
+  };
+}
 
 export function ImportView() {
   const {
     trades,
     importHistory,
     usdJpyRate,
+    dataMode,
     importTrades,
     importHoldings,
+    clearAllData,
   } = usePortfolio();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [kind, setKind] = useState<CsvImportKind>("SBI_TRADES");
+  const [kind, setKind] = useState<CsvImportKind>("SBI_HOLDINGS");
   const [holdingsMode, setHoldingsMode] = useState<"merge" | "replace">(
-    "merge",
+    "replace",
   );
   const [isDragging, setIsDragging] = useState(false);
   const [preview, setPreview] = useState<ActivePreview | null>(null);
+  const [showMapping, setShowMapping] = useState(false);
+  const [mapping, setMapping] = useState<HoldingsColumnMapping | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<{
     kind: CsvImportKind;
     importedCount: number;
@@ -65,6 +94,9 @@ export function ImportView() {
   const handleKindChange = (nextKind: CsvImportKind) => {
     setKind(nextKind);
     setPreview(null);
+    setShowMapping(false);
+    setMapping(null);
+    setFileError(null);
     setCompletedBanner(null);
   };
 
@@ -74,6 +106,7 @@ export function ImportView() {
     fileName: string,
     targetKind: CsvImportKind,
   ) => {
+    setFileError(null);
     setCompletedBanner(null);
     if (targetKind === "SBI_TRADES") {
       const result = parseSbiTradesCsv(
@@ -83,16 +116,57 @@ export function ImportView() {
         trades,
         usdJpyRate,
       );
-      setPreview({ kind: "SBI_TRADES", fileName, result });
+      setPreview({
+        kind: "SBI_TRADES",
+        fileName,
+        rawText: text,
+        encoding,
+        result,
+      });
+      setShowMapping(false);
+      setMapping(null);
     } else {
       const result = parseSbiHoldingsCsv(text, encoding, fileName);
-      setPreview({ kind: "SBI_HOLDINGS", fileName, result });
+      setPreview({
+        kind: "SBI_HOLDINGS",
+        fileName,
+        rawText: text,
+        encoding,
+        result,
+      });
+      setMapping(buildDefaultMapping(text));
+      setShowMapping(result.validCount === 0);
     }
   };
 
   const handleFile = async (file: File) => {
-    const { text, encoding } = await decodeCsvFile(file);
-    processCsvText(text, encoding, file.name, kind);
+    setFileError(null);
+    const lowerName = file.name.toLowerCase();
+    if (
+      /\.(png|jpe?g|gif|webp|heic|pdf|zip|docx?|xlsx?|pptx?)$/.test(lowerName)
+    ) {
+      setPreview(null);
+      setFileError(
+        `「${file.name}」はCSVファイルではありません。SBI証券からダウンロードした .csv ファイルを選択してください。`,
+      );
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setPreview(null);
+      setFileError(
+        "ファイルサイズが10MBを超えています。期間を区切ったCSVファイルを選択してください。",
+      );
+      return;
+    }
+    try {
+      const { text, encoding } = await decodeCsvFile(file);
+      processCsvText(text, encoding, file.name, kind);
+    } catch {
+      setPreview(null);
+      setFileError(
+        "ファイルの読み込みに失敗しました。CSVファイルが破損していないか確認してください。",
+      );
+    }
   };
 
   const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
@@ -105,30 +179,30 @@ export function ImportView() {
   };
 
   const handleLoadSample = () => {
-    if (kind === "SBI_TRADES") {
+    if (kind === "SBI_HOLDINGS") {
       processCsvText(
-        SAMPLE_SBI_TRADES_CSV,
-        "UTF-8 (サンプル)",
-        "sbi_yakujo_sample_202612.csv",
-        "SBI_TRADES",
+        SAMPLE_SBI_HOLDINGS_CSV,
+        "UTF-8 (SaveFile形式サンプル)",
+        "SaveFile_20261211_sample.csv",
+        "SBI_HOLDINGS",
       );
     } else {
       processCsvText(
-        SAMPLE_SBI_HOLDINGS_CSV,
+        SAMPLE_SBI_TRADES_CSV,
         "UTF-8 (サンプル)",
-        "sbi_holdings_sample_202612.csv",
-        "SBI_HOLDINGS",
+        "yakujo_202612_sample.csv",
+        "SBI_TRADES",
       );
     }
   };
 
   const handleDownloadSample = () => {
     const content =
-      kind === "SBI_TRADES" ? SAMPLE_SBI_TRADES_CSV : SAMPLE_SBI_HOLDINGS_CSV;
+      kind === "SBI_HOLDINGS" ? SAMPLE_SBI_HOLDINGS_CSV : SAMPLE_SBI_TRADES_CSV;
     const fileName =
-      kind === "SBI_TRADES"
-        ? "sbi_yakujo_sample.csv"
-        : "sbi_holdings_sample.csv";
+      kind === "SBI_HOLDINGS"
+        ? "SaveFile_sbi_holdings_sample.csv"
+        : "sbi_yakujo_sample.csv";
     const blob = new Blob(["\uFEFF" + content], {
       type: "text/csv;charset=utf-8",
     });
@@ -140,13 +214,29 @@ export function ImportView() {
     URL.revokeObjectURL(url);
   };
 
+  const handleApplyManualMapping = () => {
+    if (!preview || preview.kind !== "SBI_HOLDINGS" || !mapping) return;
+    const result = parseHoldingsWithManualMapping(
+      preview.rawText,
+      preview.encoding,
+      mapping,
+    );
+    setPreview({
+      ...preview,
+      result,
+    });
+  };
+
   const handleCommitImport = () => {
     if (!preview) return;
     const now = new Date().toISOString();
 
     if (preview.kind === "SBI_TRADES") {
       const validTrades = preview.result.rows
-        .filter((r): r is typeof r & { data: Trade } => r.status === "valid" && Boolean(r.data))
+        .filter(
+          (r): r is typeof r & { data: Trade } =>
+            r.status === "valid" && Boolean(r.data),
+        )
         .map((r) => r.data);
 
       if (validTrades.length === 0) return;
@@ -169,6 +259,7 @@ export function ImportView() {
         fileName: preview.fileName,
       });
       setPreview(null);
+      setShowMapping(false);
     } else {
       const validHoldings = preview.result.rows
         .filter(
@@ -186,7 +277,7 @@ export function ImportView() {
         kind: "SBI_HOLDINGS",
         encoding: preview.result.encoding,
         importedCount: validHoldings.length,
-        skippedCount: 0,
+        skippedCount: preview.result.skippedSummaryRows ?? 0,
         errorCount: preview.result.errorCount,
         mode: holdingsMode,
       });
@@ -198,6 +289,7 @@ export function ImportView() {
         fileName: preview.fileName,
       });
       setPreview(null);
+      setShowMapping(false);
     }
 
     if (fileInputRef.current) {
@@ -205,15 +297,58 @@ export function ImportView() {
     }
   };
 
+  const rawMatrixForMapping =
+    preview && preview.kind === "SBI_HOLDINGS"
+      ? parseCsvMatrix(preview.rawText)
+      : [];
+  const selectedHeaderCols =
+    mapping && rawMatrixForMapping[mapping.headerRowIndex]
+      ? rawMatrixForMapping[mapping.headerRowIndex]
+      : [];
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
-          CSVインポート
-        </h1>
-        <p className="mt-1 text-sm text-ink-secondary">
-          SBI証券から出力した約定履歴CSV・保有証券CSVを取り込みます（Shift_JIS / UTF-8 自動判別・日本株／米国株対応）。
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+            CSVインポート
+          </h1>
+          <p className="mt-1 text-sm text-ink-secondary">
+            SBI証券の保有証券CSV（SaveFile）および約定履歴CSVを取り込めます（Shift_JIS / UTF-8 自動判別）。
+          </p>
+        </div>
+
+        {dataMode === "sample" && (
+          <button
+            type="button"
+            id="import-clear-sample-btn"
+            onClick={clearAllData}
+            className="inline-flex items-center justify-center self-start rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:border-border-strong hover:bg-subtle hover:text-ink sm:self-auto"
+          >
+            サンプルを消して空から始める
+          </button>
+        )}
+      </div>
+
+      {/* Local-Only Privacy Notice */}
+      <div className="flex items-start gap-2.5 rounded-xl border border-hairline bg-brand-soft/55 px-4 py-3 text-xs text-ink-secondary">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2}
+          className="mt-0.5 h-4 w-4 shrink-0 text-brand"
+          aria-hidden="true"
+        >
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+        <p className="leading-relaxed">
+          <strong className="font-semibold text-ink">
+            ブラウザ内処理（外部送信なし）:
+          </strong>{" "}
+          読み込んだ実CSVデータはお使いのブラウザ内（localStorage）にのみ保存され、外部サーバーへは一切送信されません。
         </p>
       </div>
 
@@ -258,6 +393,34 @@ export function ImportView() {
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <button
             type="button"
+            id="import-kind-holdings"
+            onClick={() => handleKindChange("SBI_HOLDINGS")}
+            className={`rounded-xl border p-4 text-left transition-all ${
+              kind === "SBI_HOLDINGS"
+                ? "border-brand bg-brand-soft/60 ring-1 ring-brand"
+                : "border-hairline bg-card hover:border-border-strong hover:bg-subtle/40"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-ink">
+                SBI証券 保有証券CSV（SaveFile）
+              </span>
+              <span
+                className={`h-4 w-4 rounded-full border-2 ${
+                  kind === "SBI_HOLDINGS"
+                    ? "border-brand bg-brand shadow-[inset_0_0_0_2px_white]"
+                    : "border-border-strong"
+                }`}
+                aria-hidden="true"
+              />
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
+              特定・NISA成長・一般預りの複数セクションが混在する SBI 証券のポートフォリオCSV（SaveFile_*.csv）に対応。投資信託や合計行は自動で除外します。
+            </p>
+          </button>
+
+          <button
+            type="button"
             id="import-kind-trades"
             onClick={() => handleKindChange("SBI_TRADES")}
             className={`rounded-xl border p-4 text-left transition-all ${
@@ -280,38 +443,38 @@ export function ImportView() {
               />
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              国内株式・米国株式の約定履歴を「売買記録」に追加します。既存データと一致する行は自動で重複判定されます。
-            </p>
-          </button>
-
-          <button
-            type="button"
-            id="import-kind-holdings"
-            onClick={() => handleKindChange("SBI_HOLDINGS")}
-            className={`rounded-xl border p-4 text-left transition-all ${
-              kind === "SBI_HOLDINGS"
-                ? "border-brand bg-brand-soft/60 ring-1 ring-brand"
-                : "border-hairline bg-card hover:border-border-strong hover:bg-subtle/40"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-ink">
-                SBI証券 保有証券CSV
-              </span>
-              <span
-                className={`h-4 w-4 rounded-full border-2 ${
-                  kind === "SBI_HOLDINGS"
-                    ? "border-brand bg-brand shadow-[inset_0_0_0_2px_white]"
-                    : "border-border-strong"
-                }`}
-                aria-hidden="true"
-              />
-            </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              ポートフォリオ一覧の CSV から「保有銘柄一覧」を更新します。既存銘柄へのマージまたは全件置換を選べます。
+              国内株式・外国株式（米国株）の約定履歴CSVを「売買記録」に追加します。既存データと一致する行は自動で重複判定します。
             </p>
           </button>
         </div>
+
+        {/* Collapsible SBI Download Guide */}
+        <details className="mt-4 rounded-lg border border-hairline bg-canvas/50 px-3.5 py-2.5 text-xs text-ink-secondary">
+          <summary className="cursor-pointer font-semibold text-ink">
+            SBI証券でのCSVダウンロード場所（手順ガイド）
+          </summary>
+          <ul className="mt-2 list-disc space-y-1.5 pl-4 leading-relaxed">
+            <li>
+              <strong className="text-ink">国内株式 保有証券CSV:</strong>{" "}
+              SBI証券PCサイトにログイン →「ポートフォリオ」または「口座管理」→「保有証券」画面の{" "}
+              <strong>「CSVダウンロード」</strong>（ファイル名例:{" "}
+              <code className="rounded bg-subtle px-1 py-0.5 font-mono text-[11px]">
+                SaveFile_YYYYMMDD.csv
+              </code>
+              ）
+            </li>
+            <li>
+              <strong className="text-ink">国内株式 約定履歴CSV:</strong>{" "}
+              「口座管理」→「取引履歴」→「約定履歴」で期間を指定して照会 →{" "}
+              <strong>「CSVダウンロード」</strong>
+            </li>
+            <li>
+              <strong className="text-ink">米国株式 約定履歴CSV:</strong>{" "}
+              外貨建商品取引サイト →「口座管理」→「取引履歴」→「約定履歴」→{" "}
+              <strong>「CSVダウンロード」</strong>
+            </li>
+          </ul>
+        </details>
       </section>
 
       {/* Step 2: File Dropzone & Quick Sample */}
@@ -353,17 +516,17 @@ export function ImportView() {
             CSVファイルをここにドロップ、または選択
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            SBI証券の Shift_JIS / UTF-8 CSV に対応（先頭のメタ情報行は自動でスキップします）
+            Shift_JIS / UTF-8 を自動判別・英字入り証券コード（141A等）や複数預りセクションに対応
           </p>
 
           <input
             ref={fileInputRef}
             id="csv-file-input"
             type="file"
-            accept=".csv,text/csv"
             className="sr-only"
             onChange={(e) => {
               const file = e.target.files?.[0];
+              e.currentTarget.value = "";
               if (file) {
                 void handleFile(file);
               }
@@ -371,14 +534,13 @@ export function ImportView() {
           />
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
+            <label
+              htmlFor="csv-file-input"
               id="btn-select-csv"
-              onClick={() => fileInputRef.current?.click()}
-              className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+              className="cursor-pointer rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
             >
               ファイルを選択
-            </button>
+            </label>
             <button
               type="button"
               id="btn-load-sample-csv"
@@ -397,6 +559,15 @@ export function ImportView() {
             </button>
           </div>
         </div>
+
+        {fileError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-rose-200 bg-loss-bg px-3.5 py-2.5 text-xs font-medium text-loss"
+          >
+            {fileError}
+          </div>
+        )}
       </section>
 
       {/* Step 3: Preview & Validation */}
@@ -426,49 +597,219 @@ export function ImportView() {
               </div>
             </div>
 
-            <div className="tabular-nums flex flex-wrap gap-2 text-xs font-semibold">
-              <span className="rounded-md bg-gain-bg px-2.5 py-1 text-gain">
+            <div className="tabular-nums flex shrink-0 flex-wrap gap-2 text-xs font-semibold">
+              <span className="whitespace-nowrap rounded-md bg-gain-bg px-2.5 py-1 text-gain">
                 取込対象 {preview.result.validCount}件
               </span>
               {preview.result.duplicateCount > 0 && (
-                <span className="rounded-md bg-amber-50 px-2.5 py-1 text-amber-800">
+                <span className="whitespace-nowrap rounded-md bg-amber-50 px-2.5 py-1 text-amber-800">
                   重複スキップ {preview.result.duplicateCount}件
                 </span>
               )}
               {preview.result.errorCount > 0 && (
-                <span className="rounded-md bg-loss-bg px-2.5 py-1 text-loss">
+                <span className="whitespace-nowrap rounded-md bg-loss-bg px-2.5 py-1 text-loss">
                   エラー {preview.result.errorCount}件
                 </span>
               )}
             </div>
           </div>
 
+          {/* Diagnostic Notes (Skipped sections / summary rows / lot aggregation) */}
+          {((preview.result.skippedSections &&
+            preview.result.skippedSections.length > 0) ||
+            (preview.result.skippedSummaryRows ?? 0) > 0 ||
+            (preview.result.aggregatedCount ?? 0) > 0 ||
+            (preview.result.warnings && preview.result.warnings.length > 0)) && (
+            <div className="mt-4 space-y-1.5 rounded-lg border border-hairline bg-canvas/70 p-3 text-xs text-ink-secondary">
+              {preview.result.skippedSections &&
+                preview.result.skippedSections.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-ink">
+                      対象外セクションを自動除外:
+                    </span>{" "}
+                    {preview.result.skippedSections.join(" / ")}
+                  </div>
+                )}
+              {(preview.result.skippedSummaryRows ?? 0) > 0 && (
+                <div>
+                  <span className="font-semibold text-ink">合計行を自動スキップ:</span>{" "}
+                  {preview.result.skippedSummaryRows}行
+                </div>
+              )}
+              {(preview.result.aggregatedCount ?? 0) > 0 && (
+                <div>
+                  <span className="font-semibold text-ink">複数行を加重平均で合算:</span>{" "}
+                  同一銘柄・同一口座の重複 {preview.result.aggregatedCount}行をまとめました
+                </div>
+              )}
+              {preview.result.warnings?.map((warn) => (
+                <div key={warn} className="text-amber-800">
+                  ※ {warn}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Merge / Replace mode for Holdings CSV */}
           {preview.kind === "SBI_HOLDINGS" && (
-            <div className="mt-4 flex flex-wrap items-center gap-4 rounded-lg bg-subtle/70 px-3.5 py-2.5 text-xs">
-              <span className="font-semibold text-ink-secondary">反映方法:</span>
-              <label className="flex cursor-pointer items-center gap-1.5 text-ink">
-                <input
-                  type="radio"
-                  name="holdings-mode"
-                  value="merge"
-                  checked={holdingsMode === "merge"}
-                  onChange={() => setHoldingsMode("merge")}
-                  className="accent-brand"
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-subtle/70 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="font-semibold text-ink-secondary">
+                  反映方法:
+                </span>
+                <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                  <input
+                    type="radio"
+                    name="holdings-mode"
+                    value="replace"
+                    checked={holdingsMode === "replace"}
+                    onChange={() => setHoldingsMode("replace")}
+                    className="accent-brand"
+                  />
+                  保有銘柄をすべて置き換え（実データ確認におすすめ）
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 text-ink">
+                  <input
+                    type="radio"
+                    name="holdings-mode"
+                    value="merge"
+                    checked={holdingsMode === "merge"}
+                    onChange={() => setHoldingsMode("merge")}
+                    className="accent-brand"
+                  />
+                  既存データにマージ（同銘柄・同口座を更新）
+                </label>
+              </div>
+
+              <button
+                type="button"
+                id="btn-toggle-column-mapping"
+                onClick={() => setShowMapping((prev) => !prev)}
+                className="font-semibold text-brand underline-offset-2 hover:underline"
+              >
+                {showMapping
+                  ? "列マッピング調整を閉じる"
+                  : "列がずれる場合：手動マッピング"}
+              </button>
+            </div>
+          )}
+
+          {/* Manual Column Mapping Fallback Panel */}
+          {preview.kind === "SBI_HOLDINGS" && showMapping && mapping && (
+            <div className="mt-4 rounded-xl border border-brand/25 bg-brand-soft/35 p-4 text-xs">
+              <div className="font-bold text-ink">
+                列マッピングの手動調整（自動認識が合わない場合）
+              </div>
+              <p className="mt-1 text-ink-secondary">
+                先頭行から見出し行と各列を選んで「この列指定で再解析」を押してください。
+              </p>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="flex flex-col gap-1">
+                  <span className="font-medium text-ink-secondary">
+                    ヘッダー行
+                  </span>
+                  <select
+                    value={mapping.headerRowIndex}
+                    onChange={(e) =>
+                      setMapping({
+                        ...mapping,
+                        headerRowIndex: Number(e.target.value),
+                      })
+                    }
+                    className="rounded-md border border-hairline bg-card px-2 py-1.5 text-ink"
+                  >
+                    {rawMatrixForMapping.slice(0, 20).map((cols, idx) => (
+                      <option key={idx} value={idx}>
+                        {idx + 1}行目:{" "}
+                        {cols.filter(Boolean).slice(0, 3).join(", ") || "(空行)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <ColumnSelect
+                  label="銘柄コード列（必須）"
+                  value={mapping.symbolCol}
+                  cols={selectedHeaderCols}
+                  onChange={(v) => setMapping({ ...mapping, symbolCol: v })}
                 />
-                既存データにマージ（同銘柄・同口座を更新）
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5 text-ink">
-                <input
-                  type="radio"
-                  name="holdings-mode"
-                  value="replace"
-                  checked={holdingsMode === "replace"}
-                  onChange={() => setHoldingsMode("replace")}
-                  className="accent-brand"
+                <ColumnSelect
+                  label="銘柄名列（任意）"
+                  value={mapping.nameCol}
+                  cols={selectedHeaderCols}
+                  allowNone="コード列から自動抽出"
+                  onChange={(v) => setMapping({ ...mapping, nameCol: v })}
                 />
-                保有銘柄をすべて置き換え
-              </label>
+                <ColumnSelect
+                  label="保有株数・数量列（必須）"
+                  value={mapping.quantityCol}
+                  cols={selectedHeaderCols}
+                  onChange={(v) => setMapping({ ...mapping, quantityCol: v })}
+                />
+                <ColumnSelect
+                  label="取得単価列（必須）"
+                  value={mapping.avgCostCol}
+                  cols={selectedHeaderCols}
+                  onChange={(v) => setMapping({ ...mapping, avgCostCol: v })}
+                />
+                <ColumnSelect
+                  label="現在値列（任意）"
+                  value={mapping.currentPriceCol}
+                  cols={selectedHeaderCols}
+                  allowNone="なし（取得単価で補完）"
+                  onChange={(v) =>
+                    setMapping({ ...mapping, currentPriceCol: v })
+                  }
+                />
+                <ColumnSelect
+                  label="預り区分列（任意）"
+                  value={mapping.accountCol}
+                  cols={selectedHeaderCols}
+                  allowNone="なし（特定口座扱い）"
+                  onChange={(v) => setMapping({ ...mapping, accountCol: v })}
+                />
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    id="btn-apply-manual-mapping"
+                    onClick={handleApplyManualMapping}
+                    className="w-full rounded-md bg-brand px-3 py-1.5 font-semibold text-white hover:bg-brand-hover"
+                  >
+                    この列指定で再解析
+                  </button>
+                </div>
+              </div>
+
+              {preview.result.rawMatrixPreview &&
+                preview.result.rawMatrixPreview.length > 0 && (
+                  <div className="mt-3 overflow-x-auto rounded-lg border border-hairline bg-card p-2">
+                    <div className="mb-1 text-[11px] font-semibold text-ink-muted">
+                      CSV 先頭プレビュー（確認用）
+                    </div>
+                    <table className="w-full border-collapse font-mono text-[11px]">
+                      <tbody>
+                        {preview.result.rawMatrixPreview
+                          .slice(0, 8)
+                          .map((r, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              className="border-b border-hairline/60 last:border-b-0"
+                            >
+                              {r.slice(0, 8).map((cell, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className="whitespace-nowrap px-2 py-1 text-ink-secondary"
+                                >
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
             </div>
           )}
 
@@ -579,6 +920,11 @@ export function ImportView() {
                               {row.reason}
                             </div>
                           )}
+                          {row.note && (
+                            <div className="mt-0.5 text-[11px] text-ink-muted">
+                              {row.note}
+                            </div>
+                          )}
                         </td>
                         {row.data ? (
                           <>
@@ -625,7 +971,10 @@ export function ImportView() {
             <button
               type="button"
               id="btn-cancel-import"
-              onClick={() => setPreview(null)}
+              onClick={() => {
+                setPreview(null);
+                setShowMapping(false);
+              }}
               className="rounded-lg border border-hairline bg-card px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-subtle"
             >
               キャンセル
@@ -680,7 +1029,7 @@ export function ImportView() {
                   <span className="text-gain">+{item.importedCount}件</span>
                   {item.skippedCount > 0 && (
                     <span className="text-amber-700">
-                      重複 {item.skippedCount}
+                      スキップ {item.skippedCount}
                     </span>
                   )}
                   {item.errorCount > 0 && (
@@ -696,23 +1045,55 @@ export function ImportView() {
   );
 }
 
+function ColumnSelect({
+  label,
+  value,
+  cols,
+  allowNone,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  cols: string[];
+  allowNone?: string;
+  onChange: (idx: number) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="font-medium text-ink-secondary">{label}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="rounded-md border border-hairline bg-card px-2 py-1.5 text-ink"
+      >
+        {allowNone && <option value={-1}>{allowNone}</option>}
+        {cols.map((col, idx) => (
+          <option key={idx} value={idx}>
+            列{idx + 1}: {col || "(空)"}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function StatusBadge({ status }: { status: "valid" | "duplicate" | "error" }) {
   if (status === "valid") {
     return (
-      <span className="inline-flex rounded bg-gain-bg px-1.5 py-0.5 text-[11px] font-semibold text-gain">
+      <span className="inline-flex whitespace-nowrap rounded bg-gain-bg px-1.5 py-0.5 text-[11px] font-semibold text-gain">
         取込可
       </span>
     );
   }
   if (status === "duplicate") {
     return (
-      <span className="inline-flex rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+      <span className="inline-flex whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
         重複スキップ
       </span>
     );
   }
   return (
-    <span className="inline-flex rounded bg-loss-bg px-1.5 py-0.5 text-[11px] font-semibold text-loss">
+    <span className="inline-flex whitespace-nowrap rounded bg-loss-bg px-1.5 py-0.5 text-[11px] font-semibold text-loss">
       エラー
     </span>
   );
