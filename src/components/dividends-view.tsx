@@ -63,6 +63,41 @@ const FORECAST_SOURCE_BADGE: Record<
   },
 };
 
+function getMonthlyWeights(
+  paymentMonths: number[],
+  monthlyAmounts?: Record<number, number>,
+): Map<number, number> {
+  const weights = new Map<number, number>();
+  const validMonths = paymentMonths.filter(
+    (m) => Number.isInteger(m) && m >= 1 && m <= 12,
+  );
+  if (validMonths.length === 0) return weights;
+
+  if (monthlyAmounts) {
+    let sum = 0;
+    let allMatched = true;
+    for (const m of validMonths) {
+      const amt = monthlyAmounts[m];
+      if (typeof amt === "number" && Number.isFinite(amt) && amt > 0) {
+        sum += amt;
+      } else {
+        allMatched = false;
+      }
+    }
+    if (allMatched && sum > 0) {
+      for (const m of validMonths) {
+        weights.set(m, monthlyAmounts[m] / sum);
+      }
+      return weights;
+    }
+  }
+
+  const equal = 1 / validMonths.length;
+  for (const m of validMonths) {
+    weights.set(m, equal);
+  }
+  return weights;
+}
 interface ForecastRow {
   holding: Holding;
   symbolKey: string;
@@ -144,6 +179,10 @@ export function DividendsView() {
   } | null>(null);
   const [forecastPerShareDraft, setForecastPerShareDraft] = useState("");
   const [forecastMonthsDraft, setForecastMonthsDraft] = useState<number[]>([]);
+  const [forecastMonthlyDraft, setForecastMonthlyDraft] = useState<
+    Record<number, string>
+  >({});
+  const [useCustomMonthlySplit, setUseCustomMonthlySplit] = useState(false);
   const [forecastNoteDraft, setForecastNoteDraft] = useState("");
   const [draftSource, setDraftSource] =
     useState<DividendForecastSource>("manual");
@@ -281,9 +320,14 @@ export function DividendsView() {
         const annual =
           taxMode === "net" ? row.annualNetJpy : row.annualGrossJpy;
         if (annual <= 0 || row.paymentMonths.length === 0) continue;
-        const perPayment = annual / row.paymentMonths.length;
+        const weights = getMonthlyWeights(
+          row.paymentMonths,
+          row.forecast?.monthlyAmounts,
+        );
         for (const m of row.paymentMonths) {
           if (m < 1 || m > 12) continue;
+          const weight = weights.get(m) ?? 1 / row.paymentMonths.length;
+          const perPayment = annual * weight;
           const bucket = buckets[m - 1];
           bucket.amountJpy += perPayment;
           bucket.items.push({
@@ -605,6 +649,12 @@ export function DividendsView() {
 
   // Open forecast editor
   const openEditForecast = (row: ForecastRow) => {
+    const months =
+      row.paymentMonths.length > 0
+        ? [...row.paymentMonths]
+        : row.holding.market === "US"
+          ? [3, 6, 9, 12]
+          : [6, 12];
     setEditingTarget({
       symbolKey: row.symbolKey,
       name: row.holding.name,
@@ -614,13 +664,21 @@ export function DividendsView() {
     setForecastPerShareDraft(
       row.annualPerShare > 0 ? String(row.annualPerShare) : "",
     );
-    setForecastMonthsDraft(
-      row.paymentMonths.length > 0
-        ? [...row.paymentMonths]
-        : row.holding.market === "US"
-          ? [3, 6, 9, 12]
-          : [6, 12],
-    );
+    setForecastMonthsDraft(months);
+    const existingMonthly = row.forecast?.monthlyAmounts;
+    if (existingMonthly && Object.keys(existingMonthly).length > 0) {
+      const draftMap: Record<number, string> = {};
+      for (const m of months) {
+        const val = existingMonthly[m];
+        draftMap[m] =
+          typeof val === "number" && val > 0 ? String(val) : "";
+      }
+      setForecastMonthlyDraft(draftMap);
+      setUseCustomMonthlySplit(true);
+    } else {
+      setForecastMonthlyDraft({});
+      setUseCustomMonthlySplit(false);
+    }
     setForecastNoteDraft(row.forecast?.note ?? "");
     setDraftSource(row.forecast?.source ?? "manual");
     setDraftSourceLabel(row.forecast?.sourceLabel);
@@ -656,6 +714,18 @@ export function DividendsView() {
         if (fc) {
           setForecastPerShareDraft(String(fc.annualDividendPerShare));
           setForecastMonthsDraft(fc.paymentMonths);
+          if (fc.monthlyAmounts && Object.keys(fc.monthlyAmounts).length > 0) {
+            const draftMap: Record<number, string> = {};
+            for (const m of fc.paymentMonths) {
+              const val = fc.monthlyAmounts[m];
+              draftMap[m] = typeof val === "number" ? String(val) : "";
+            }
+            setForecastMonthlyDraft(draftMap);
+            setUseCustomMonthlySplit(true);
+          } else {
+            setForecastMonthlyDraft({});
+            setUseCustomMonthlySplit(false);
+          }
           setForecastNoteDraft(fc.note ?? "");
           setDraftSource("auto");
           setDraftSourceLabel(fc.sourceLabel);
@@ -695,6 +765,25 @@ export function DividendsView() {
     if (perShare === 0 && draftSource !== "auto") {
       deleteDividendForecast(editingTarget.symbolKey);
     } else {
+      const finalMonths =
+        forecastMonthsDraft.length > 0 ? forecastMonthsDraft : [6, 12];
+      let monthlyAmounts: Record<number, number> | undefined;
+      if (useCustomMonthlySplit) {
+        const parsed: Record<number, number> = {};
+        let allValid = true;
+        for (const m of finalMonths) {
+          const val = Number(forecastMonthlyDraft[m]);
+          if (Number.isFinite(val) && val > 0) {
+            parsed[m] = val;
+          } else {
+            allValid = false;
+          }
+        }
+        if (allValid && Object.keys(parsed).length === finalMonths.length) {
+          monthlyAmounts = parsed;
+        }
+      }
+
       const finalSource: DividendForecastSource =
         draftSource === "auto" ? "auto" : "manual";
       const isNoDividend = perShare === 0;
@@ -702,11 +791,8 @@ export function DividendsView() {
         symbol: editingTarget.symbolKey,
         annualDividendPerShare: perShare,
         currency: editingTarget.currency,
-        paymentMonths: isNoDividend
-          ? []
-          : forecastMonthsDraft.length > 0
-            ? forecastMonthsDraft
-            : [6, 12],
+        paymentMonths: isNoDividend ? [] : finalMonths,
+        monthlyAmounts: isNoDividend ? undefined : monthlyAmounts,
         note: forecastNoteDraft.trim() || undefined,
         source: finalSource,
         sourceLabel:
@@ -1731,6 +1817,100 @@ export function DividendsView() {
                     </button>
                   ))}
                 </div>
+
+                {forecastMonthsDraft.length > 1 && (
+                  <div className="mt-3 rounded-lg border border-hairline bg-subtle/50 p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink-secondary select-none">
+                        <input
+                          type="checkbox"
+                          checked={useCustomMonthlySplit}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUseCustomMonthlySplit(checked);
+                            if (checked) {
+                              const annual = Number(forecastPerShareDraft);
+                              const each =
+                                Number.isFinite(annual) && annual > 0
+                                  ? Number(
+                                      (
+                                        annual / forecastMonthsDraft.length
+                                      ).toFixed(
+                                        editingTarget.currency === "USD"
+                                          ? 3
+                                          : 2,
+                                      ),
+                                    )
+                                  : "";
+                              setForecastMonthlyDraft((prev) => {
+                                const next: Record<number, string> = {};
+                                for (const m of forecastMonthsDraft) {
+                                  next[m] = prev[m] || String(each);
+                                }
+                                return next;
+                              });
+                            }
+                            setDraftSource("manual");
+                            setDraftSourceLabel(undefined);
+                          }}
+                          className="h-3.5 w-3.5 rounded accent-brand"
+                        />
+                        <span>月別の配当比率を指定（中間・期末など）</span>
+                      </label>
+                      {useCustomMonthlySplit && (
+                        <span className="text-[10px] text-ink-muted">
+                          月別グラフに比率反映
+                        </span>
+                      )}
+                    </div>
+
+                    {useCustomMonthlySplit && (
+                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {forecastMonthsDraft.map((m) => (
+                          <label key={m} className="flex items-center gap-1.5">
+                            <span className="tabular-nums w-8 shrink-0 text-[11px] font-semibold text-ink-secondary">
+                              {m}月
+                            </span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={forecastMonthlyDraft[m] ?? ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setForecastMonthlyDraft((prev) => {
+                                  const next = { ...prev, [m]: val };
+                                  // Auto-sync annual total when all selected months have valid numbers
+                                  let sum = 0;
+                                  let allOk = true;
+                                  for (const month of forecastMonthsDraft) {
+                                    const num = Number(next[month]);
+                                    if (Number.isFinite(num) && num > 0) {
+                                      sum += num;
+                                    } else {
+                                      allOk = false;
+                                    }
+                                  }
+                                  if (allOk && sum > 0) {
+                                    const dec =
+                                      editingTarget.currency === "USD" ? 3 : 2;
+                                    setForecastPerShareDraft(
+                                      String(Number(sum.toFixed(dec))),
+                                    );
+                                  }
+                                  return next;
+                                });
+                                setDraftSource("manual");
+                                setDraftSourceLabel(undefined);
+                              }}
+                              className="tabular-nums min-w-0 flex-1 rounded border border-hairline bg-card px-2 py-1 text-right text-xs font-medium text-ink focus:border-brand focus:outline-none"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div>

@@ -1,5 +1,6 @@
 import type {
   AccountType,
+  CsvImportKind,
   Currency,
   DividendRecord,
   Holding,
@@ -1901,4 +1902,86 @@ export function parseSbiDividendsCsv(
     rawMatrixPreview: matrix.slice(0, 12),
   };
 }
+
+/**
+ * Inspects the top rows and headers of a decoded SBI CSV to auto-detect whether
+ * it represents holdings, trade history, or dividend history.
+ */
+export function detectSbiCsvKind(text: string): CsvImportKind | null {
+  const matrix = parseCsvMatrix(text);
+  if (matrix.length === 0) return null;
+
+  const sampleRows = matrix.slice(0, 45);
+  let holdingsScore = 0;
+  let tradesScore = 0;
+  let dividendsScore = 0;
+
+  for (const row of sampleRows) {
+    const joined = normalizeHeaderToken(row.join(" "));
+    if (!joined) continue;
+
+    // Strong title/section indicators
+    if (
+      joined.includes("配当金・分配金") ||
+      joined.includes("配当金分配金") ||
+      joined.includes("配当・分配金履歴") ||
+      joined.includes("配当履歴")
+    ) {
+      dividendsScore += 6;
+    }
+    if (joined.includes("約定履歴") || joined.includes("取引履歴")) {
+      tradesScore += 6;
+    }
+    if (
+      joined.includes("保有証券") ||
+      joined.includes("ポートフォリオ") ||
+      joined.includes("株式特定預り") ||
+      joined.includes("投資信託金額")
+    ) {
+      holdingsScore += 6;
+    }
+
+    // Header column signatures
+    const tokens = row.map((c) => normalizeHeaderToken(c)).filter(Boolean);
+    if (tokens.length >= 4) {
+      const hasAny = (kws: string[]) =>
+        tokens.some((t) => kws.some((k) => t.includes(k)));
+
+      if (
+        hasAny(["入金日", "支払日", "受渡日"]) &&
+        hasAny(["配当", "分配金", "受取金額", "税引前", "税引後"])
+      ) {
+        dividendsScore += 8;
+      }
+      if (
+        hasAny(["約定日", "国内約定日", "現地約定日"]) &&
+        hasAny(["約定数量", "約定単価", "受渡金額", "取引"])
+      ) {
+        tradesScore += 8;
+      }
+      if (
+        hasAny(["保有株数", "保有口数", "数量"]) &&
+        hasAny(["取得単価", "平均取得単価"]) &&
+        hasAny(["現在値", "基準価額", "評価額", "評価損益"])
+      ) {
+        holdingsScore += 8;
+      }
+    }
+  }
+
+  const maxScore = Math.max(holdingsScore, tradesScore, dividendsScore);
+  if (maxScore < 6) return null;
+
+  if (
+    dividendsScore >= holdingsScore &&
+    dividendsScore >= tradesScore
+  ) {
+    return "SBI_DIVIDENDS";
+  }
+  if (tradesScore >= holdingsScore && tradesScore >= dividendsScore) {
+    return "SBI_TRADES";
+  }
+  return "SBI_HOLDINGS";
+}
+
 

@@ -223,6 +223,20 @@ async function fetchSingleDividendInfo(
       .sort((a, b) => a - b);
 
     const paymentMonths = estimatePaymentMonths(exDividendMonths, market);
+    const monthlyAmountsRaw: Record<number, number> = {};
+    for (const ev of ttmEvents) {
+      const exMonth = Number(ev.date.slice(5, 7));
+      if (!Number.isInteger(exMonth) || exMonth < 1 || exMonth > 12) continue;
+      const payMonth =
+        market === "JP" ? ((exMonth - 1 + 3) % 12) + 1 : exMonth;
+      monthlyAmountsRaw[payMonth] =
+        (monthlyAmountsRaw[payMonth] ?? 0) + ev.amount;
+    }
+    const monthlyAmounts: Record<number, number> = {};
+    for (const [mKey, val] of Object.entries(monthlyAmountsRaw)) {
+      monthlyAmounts[Number(mKey)] = Number(val.toFixed(decimals));
+    }
+
     const recentEvents: AutoDividendEvent[] = ttmEvents.map((ev) => ({
       date: ev.date,
       amount: Number(ev.amount.toFixed(decimals)),
@@ -235,6 +249,7 @@ async function fetchSingleDividendInfo(
       currency,
       annualDividendPerShare,
       paymentMonths,
+      monthlyAmounts,
       exDividendMonths,
       paymentCount: ttmEvents.length,
       latestExDate: latest.date,

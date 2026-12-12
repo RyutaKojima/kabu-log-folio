@@ -79,16 +79,36 @@ export function buildAutoForecastFromApi(
       : "直近1年実績ベース";
   const jpNote = item.market === "JP" ? "・支払月は権利落ち+3ヶ月目安" : "";
 
+  const paymentMonths =
+    item.paymentMonths && item.paymentMonths.length > 0
+      ? item.paymentMonths
+      : item.market === "US"
+        ? [3, 6, 9, 12]
+        : [6, 12];
+
+  let monthlyAmounts: Record<number, number> | undefined;
+  if (item.monthlyAmounts && Object.keys(item.monthlyAmounts).length > 0) {
+    monthlyAmounts = { ...item.monthlyAmounts };
+  } else if (item.recentEvents && item.recentEvents.length > 0) {
+    const computed: Record<number, number> = {};
+    for (const ev of item.recentEvents) {
+      const exMonth = Number(ev.date.slice(5, 7));
+      if (!Number.isInteger(exMonth) || exMonth < 1 || exMonth > 12) continue;
+      const payMonth =
+        item.market === "JP" ? ((exMonth - 1 + 3) % 12) + 1 : exMonth;
+      computed[payMonth] = (computed[payMonth] ?? 0) + ev.amount;
+    }
+    if (Object.keys(computed).length > 0) {
+      monthlyAmounts = computed;
+    }
+  }
+
   return {
     symbol,
     annualDividendPerShare: item.annualDividendPerShare,
     currency,
-    paymentMonths:
-      item.paymentMonths && item.paymentMonths.length > 0
-        ? item.paymentMonths
-        : item.market === "US"
-          ? [3, 6, 9, 12]
-          : [6, 12],
+    paymentMonths,
+    monthlyAmounts,
     note: [countInfo, exInfo].filter(Boolean).join(" / ") + jpNote,
     source: "auto",
     sourceLabel: item.sourceLabel ?? "Yahoo Finance (直近1年実績)",

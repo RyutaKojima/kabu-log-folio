@@ -7,6 +7,7 @@ import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
   SIDE_LABELS,
+  deriveAcquisitionFxRates,
   estimateHoldingDividend,
   evaluateHolding,
   formatCurrency,
@@ -15,6 +16,7 @@ import {
   formatPercent,
   formatQuantity,
   getDividendSymbolKey,
+  getHoldingAcquisitionFxRate,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { Currency, Holding, Market, Trade } from "@/lib/types";
@@ -58,11 +60,13 @@ export function ChartsView() {
 
   // Build unified symbol list from current holdings + trade-only (sold) symbols
   const symbolOptions = useMemo<ChartSymbolOption[]>(() => {
+    const derivedFxMap = deriveAcquisitionFxRates(trades);
     const map = new Map<string, ChartSymbolOption>();
 
     for (const h of holdings) {
       const key = getDividendSymbolKey(h);
-      const val = evaluateHolding(h, usdJpyRate);
+      const acqFx = getHoldingAcquisitionFxRate(h, derivedFxMap);
+      const val = evaluateHolding(h, usdJpyRate, acqFx?.rate);
       const existing = map.get(key);
       if (existing) {
         existing.holdings.push(h);
@@ -101,7 +105,8 @@ export function ChartsView() {
         for (const h of opt.holdings) {
           totalQty += h.quantity;
           weightedCost += h.avgCost * h.quantity;
-          totalCostJpy += evaluateHolding(h, usdJpyRate).costJpy;
+          const acqFx = getHoldingAcquisitionFxRate(h, derivedFxMap);
+          totalCostJpy += evaluateHolding(h, usdJpyRate, acqFx?.rate).costJpy;
         }
         opt.avgCost = totalQty > 0 ? weightedCost / totalQty : opt.avgCost;
         opt.totalPnlRatio =

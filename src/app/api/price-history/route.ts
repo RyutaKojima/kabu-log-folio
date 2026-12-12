@@ -8,15 +8,22 @@ import type {
 } from "@/lib/types";
 
 const RANGE_MAP: Record<
-  PriceHistoryRange,
+  Exclude<PriceHistoryRange, "all">,
   { yfRange: string; yfInterval: string }
 > = {
   "3m": { yfRange: "3mo", yfInterval: "1d" },
   "6m": { yfRange: "6mo", yfInterval: "1d" },
   "1y": { yfRange: "1y", yfInterval: "1d" },
   "3y": { yfRange: "3y", yfInterval: "1wk" },
-  all: { yfRange: "5y", yfInterval: "1wk" },
 };
+
+function parseIsoToUnixSeconds(iso: string | null): number | null {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const [y, m, d] = iso.split("-").map(Number);
+  const ts = Date.UTC(y, m - 1, d);
+  if (!Number.isFinite(ts)) return null;
+  return Math.floor(ts / 1000);
+}
 
 function toYahooTicker(symbol: string, market: Market): string | null {
   const clean = symbol.trim().toUpperCase();
@@ -68,6 +75,7 @@ export async function GET(request: NextRequest) {
   const symbol = (searchParams.get("symbol") ?? "").trim();
   const marketParam = (searchParams.get("market") ?? "JP").toUpperCase();
   const rangeParam = (searchParams.get("range") ?? "1y").toLowerCase();
+  const earliestParam = (searchParams.get("earliest") ?? "").trim();
 
   const market: Market =
     marketParam === "US" || marketParam === "FUND" ? marketParam : "JP";
@@ -100,10 +108,30 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { yfRange, yfInterval } = RANGE_MAP[range];
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-    yahooTicker,
-  )}?range=${yfRange}&interval=${yfInterval}&includePrePost=false`;
+  let url: string;
+  if (range === "all") {
+    const earliestSec = parseIsoToUnixSeconds(earliestParam);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const fiveYearsAgoSec = nowSec - 5 * 365 * 86400;
+    if (earliestSec && earliestSec < nowSec - 30 * 86400) {
+      // Cover at least 5 years or 60 days prior to the earliest trade (whichever is earlier)
+      const period1 = Math.max(0, Math.min(fiveYearsAgoSec, earliestSec - 60 * 86400));
+      const spanYears = (nowSec - period1) / (365 * 86400);
+      const interval = spanYears > 10 ? "1mo" : "1wk";
+      url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+        yahooTicker,
+      )}?period1=${period1}&period2=${nowSec}&interval=${interval}&includePrePost=false`;
+    } else {
+      url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+        yahooTicker,
+      )}?range=max&interval=1mo&includePrePost=false`;
+    }
+  } else {
+    const { yfRange, yfInterval } = RANGE_MAP[range];
+    url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooTicker,
+    )}?range=${yfRange}&interval=${yfInterval}&includePrePost=false`;
+  }
 
   try {
     const controller = new AbortController();
