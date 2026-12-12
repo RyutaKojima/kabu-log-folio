@@ -133,6 +133,8 @@ export function DividendsView() {
     usdJpyRate,
     privacyMode,
     dataMode,
+    dividendIncludeFunds,
+    setDividendIncludeFunds,
     upsertDividendForecast,
     mergeDividendForecasts,
     deleteDividendForecast,
@@ -147,6 +149,23 @@ export function DividendsView() {
   const [query, setQuery] = useState("");
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
 
+  // Mutual fund (FUND) inclusion scope: applies to KPIs, monthly chart, forecast list and history
+  const includeFunds = dividendIncludeFunds;
+  const scopedHoldings = useMemo(
+    () =>
+      includeFunds ? holdings : holdings.filter((h) => h.market !== "FUND"),
+    [holdings, includeFunds],
+  );
+  const scopedDividends = useMemo(
+    () =>
+      includeFunds ? dividends : dividends.filter((d) => d.market !== "FUND"),
+    [dividends, includeFunds],
+  );
+  const hiddenFundHoldingCount = holdings.length - scopedHoldings.length;
+  const hiddenFundDividendCount = dividends.length - scopedDividends.length;
+  const effectiveMarketFilter: "ALL" | Market =
+    !includeFunds && marketFilter === "FUND" ? "ALL" : marketFilter;
+
   // Auto-fetch state
   const [autoFetching, setAutoFetching] = useState(false);
   const [autoFetchSummary, setAutoFetchSummary] =
@@ -155,12 +174,12 @@ export function DividendsView() {
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
-    for (const d of dividends) {
+    for (const d of scopedDividends) {
       const y = d.paymentDate.slice(0, 4);
       if (/^\d{4}$/.test(y)) years.add(y);
     }
     return Array.from(years).sort((a, b) => b.localeCompare(a));
-  }, [dividends]);
+  }, [scopedDividends]);
 
   const [selectedYear, setSelectedYear] = useState<string>(
     () => availableYears[0] ?? "ALL",
@@ -229,7 +248,7 @@ export function DividendsView() {
 
   // Enriched holding forecast rows
   const forecastRows = useMemo<ForecastRow[]>(() => {
-    return holdings
+    return scopedHoldings
       .map((holding) => {
         const symbolKey = getDividendSymbolKey(holding);
         const forecast = dividendForecasts[symbolKey];
@@ -255,7 +274,7 @@ export function DividendsView() {
         };
       })
       .sort((a, b) => b.annualNetJpy - a.annualNetJpy);
-  }, [holdings, dividendForecasts, usdJpyRate, actualBySymbolKey]);
+  }, [scopedHoldings, dividendForecasts, usdJpyRate, actualBySymbolKey]);
 
   // Portfolio-wide dividend KPIs
   const kpis = useMemo(() => {
@@ -274,13 +293,13 @@ export function DividendsView() {
       if (row.annualPerShare > 0) configuredCount += 1;
     }
 
-    const totalActualAllJpy = dividends.reduce(
+    const totalActualAllJpy = scopedDividends.reduce(
       (sum, d) => sum + d.netAmountJpy,
       0,
     );
     const latestYear = availableYears[0];
     const latestYearActualJpy = latestYear
-      ? dividends
+      ? scopedDividends
           .filter((d) => d.paymentDate.startsWith(latestYear))
           .reduce((sum, d) => sum + d.netAmountJpy, 0)
       : 0;
@@ -300,7 +319,7 @@ export function DividendsView() {
       latestYear,
       latestYearActualJpy,
     };
-  }, [forecastRows, usdJpyRate, dividends, availableYears]);
+  }, [forecastRows, usdJpyRate, scopedDividends, availableYears]);
 
   // Monthly breakdown for chart (1..12)
   const monthlyData = useMemo(() => {
@@ -341,7 +360,7 @@ export function DividendsView() {
         }
       }
     } else {
-      for (const d of dividends) {
+      for (const d of scopedDividends) {
         if (
           effectiveYear !== "ALL" &&
           !d.paymentDate.startsWith(effectiveYear)
@@ -371,13 +390,16 @@ export function DividendsView() {
     const maxAmount = Math.max(...buckets.map((b) => b.amountJpy), 0);
     const totalAmount = buckets.reduce((sum, b) => sum + b.amountJpy, 0);
     return { buckets, maxAmount, totalAmount };
-  }, [chartMode, forecastRows, taxMode, dividends, effectiveYear]);
+  }, [chartMode, forecastRows, taxMode, scopedDividends, effectiveYear]);
 
   // Filtered forecast rows
   const filteredForecastRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return forecastRows.filter((row) => {
-      if (marketFilter !== "ALL" && row.holding.market !== marketFilter) {
+      if (
+        effectiveMarketFilter !== "ALL" &&
+        row.holding.market !== effectiveMarketFilter
+      ) {
         return false;
       }
       if (q) {
@@ -387,12 +409,12 @@ export function DividendsView() {
       }
       return true;
     });
-  }, [forecastRows, marketFilter, query]);
+  }, [forecastRows, effectiveMarketFilter, query]);
 
   // Filtered actual history rows
   const filteredDividends = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return dividends
+    return scopedDividends
       .filter((d) => {
         if (
           effectiveYear !== "ALL" &&
@@ -400,7 +422,10 @@ export function DividendsView() {
         ) {
           return false;
         }
-        if (marketFilter !== "ALL" && d.market !== marketFilter) {
+        if (
+          effectiveMarketFilter !== "ALL" &&
+          d.market !== effectiveMarketFilter
+        ) {
           return false;
         }
         if (q) {
@@ -411,7 +436,7 @@ export function DividendsView() {
         return true;
       })
       .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
-  }, [dividends, effectiveYear, marketFilter, query]);
+  }, [scopedDividends, effectiveYear, effectiveMarketFilter, query]);
 
   const filteredActualTotalJpy = useMemo(
     () => filteredDividends.reduce((sum, d) => sum + d.netAmountJpy, 0),
@@ -929,6 +954,54 @@ export function DividendsView() {
           <p className="mt-1 text-sm text-ink-secondary">
             保有銘柄の年間予想配当・月別カレンダーと、配当金・分配金の受取実績を確認できます。
           </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span
+              id="dividend-fund-scope-label"
+              className="text-xs font-semibold text-ink-secondary"
+            >
+              投資信託
+            </span>
+            <div
+              role="radiogroup"
+              aria-labelledby="dividend-fund-scope-label"
+              className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs"
+            >
+              {(
+                [
+                  { value: true, label: "含める", id: "dividend-fund-include" },
+                  { value: false, label: "含めない", id: "dividend-fund-exclude" },
+                ] as const
+              ).map((opt) => {
+                const active = includeFunds === opt.value;
+                return (
+                  <button
+                    key={opt.id}
+                    id={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setDividendIncludeFunds(opt.value);
+                      setSelectedMonth(null);
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      active
+                        ? "bg-card text-brand shadow-2xs"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {!includeFunds &&
+              (hiddenFundHoldingCount > 0 || hiddenFundDividendCount > 0) && (
+                <span className="tabular-nums text-[11px] text-ink-muted">
+                  投信 保有{hiddenFundHoldingCount}件・受取{hiddenFundDividendCount}件を集計から除外中
+                </span>
+              )}
+          </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <button
@@ -1021,7 +1094,7 @@ export function DividendsView() {
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-muted">
             <span className="truncate">年間予想配当（税引後）</span>
             <span className="shrink-0 whitespace-nowrap rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-semibold text-brand">
-              {kpis.configuredCount}/{holdings.length}銘柄
+              {kpis.configuredCount}/{scopedHoldings.length}銘柄
             </span>
           </div>
           <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
@@ -1064,7 +1137,7 @@ export function DividendsView() {
         <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
           <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
             <span>受取配当累計（実績）</span>
-            <span className="text-[11px]">{dividends.length}件</span>
+            <span className="text-[11px]">{scopedDividends.length}件</span>
           </div>
           <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
             {formatJpyMasked(kpis.totalActualAllJpy, privacyMode)}
@@ -1307,7 +1380,7 @@ export function DividendsView() {
                   : "text-ink-secondary hover:text-ink"
               }`}
             >
-              保有銘柄の予想配当 ({holdings.length})
+              保有銘柄の予想配当 ({scopedHoldings.length})
             </button>
             <button
               type="button"
@@ -1319,14 +1392,14 @@ export function DividendsView() {
                   : "text-ink-secondary hover:text-ink"
               }`}
             >
-              受取履歴 ({dividends.length})
+              受取履歴 ({scopedDividends.length})
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label="市場フィルタ"
-              value={marketFilter}
+              value={effectiveMarketFilter}
               onChange={(e) =>
                 setMarketFilter(e.target.value as "ALL" | Market)
               }
@@ -1335,7 +1408,7 @@ export function DividendsView() {
               <option value="ALL">すべての市場</option>
               <option value="JP">日本株</option>
               <option value="US">米国株</option>
-              <option value="FUND">投資信託</option>
+              {includeFunds && <option value="FUND">投資信託</option>}
             </select>
             {activeTab === "history" && (
               <select
