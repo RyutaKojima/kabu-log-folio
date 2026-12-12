@@ -16,6 +16,7 @@ import { usePortfolio } from "@/lib/portfolio-context";
 import {
   SAMPLE_SBI_HOLDINGS_CSV,
   SAMPLE_SBI_TRADES_CSV,
+  buildMaskedCsvStructureSummary,
   decodeCsvFile,
   parseCsvMatrix,
   parseHoldingsWithManualMapping,
@@ -84,6 +85,10 @@ export function ImportView() {
   const [showMapping, setShowMapping] = useState(false);
   const [mapping, setMapping] = useState<HoldingsColumnMapping | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [showStructureText, setShowStructureText] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "fallback">(
+    "idle",
+  );
   const [completedBanner, setCompletedBanner] = useState<{
     kind: CsvImportKind;
     importedCount: number;
@@ -97,6 +102,8 @@ export function ImportView() {
     setShowMapping(false);
     setMapping(null);
     setFileError(null);
+    setShowStructureText(false);
+    setCopyStatus("idle");
     setCompletedBanner(null);
   };
 
@@ -108,6 +115,8 @@ export function ImportView() {
   ) => {
     setFileError(null);
     setCompletedBanner(null);
+    setShowStructureText(false);
+    setCopyStatus("idle");
     if (targetKind === "SBI_TRADES") {
       const result = parseSbiTradesCsv(
         text,
@@ -225,6 +234,53 @@ export function ImportView() {
       ...preview,
       result,
     });
+  };
+
+  const maskedStructureSummary = preview
+    ? buildMaskedCsvStructureSummary({
+        rawText: preview.rawText,
+        encoding: preview.result.encoding,
+        detectedFormat: preview.result.detectedFormat,
+        validCount: preview.result.validCount,
+        errorCount: preview.result.errorCount,
+        skippedSections: preview.result.skippedSections,
+      })
+    : "";
+
+  const handleCopyMaskedStructure = async () => {
+    if (!maskedStructureSummary) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(maskedStructureSummary);
+        setCopyStatus("copied");
+        window.setTimeout(() => setCopyStatus("idle"), 2500);
+        return;
+      }
+    } catch {
+      // Fall through to legacy execCommand / manual select fallback
+    }
+
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = maskedStructureSummary;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      if (ok) {
+        setCopyStatus("copied");
+        window.setTimeout(() => setCopyStatus("idle"), 2500);
+        return;
+      }
+    } catch {
+      // Fall through to showing text area
+    }
+
+    setShowStructureText(true);
+    setCopyStatus("fallback");
   };
 
   const handleCommitImport = () => {
@@ -649,6 +705,55 @@ export function ImportView() {
               ))}
             </div>
           )}
+
+          {/* Verification Helper: Copy Privacy-Masked CSV Structure */}
+          <div className="mt-4 rounded-lg border border-hairline bg-canvas/50 p-3 text-xs">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-ink-secondary">
+                <span className="font-semibold text-ink">
+                  フォーマット検証用:
+                </span>{" "}
+                銘柄名・金額・株数・口座番号をすべて自動マスクし、見出し構造だけをコピーできます。
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  id="btn-copy-masked-structure"
+                  onClick={() => void handleCopyMaskedStructure()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-card px-3 py-1.5 font-semibold text-brand ring-1 ring-inset ring-brand/30 transition-colors hover:bg-brand-soft"
+                >
+                  {copyStatus === "copied"
+                    ? "コピーしました ✓"
+                    : "CSV構造をコピー（マスク済）"}
+                </button>
+                <button
+                  type="button"
+                  id="btn-toggle-masked-structure"
+                  onClick={() => setShowStructureText((prev) => !prev)}
+                  className="rounded-md px-2 py-1.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink"
+                >
+                  {showStructureText ? "閉じる" : "中身を確認"}
+                </button>
+              </div>
+            </div>
+
+            {copyStatus === "fallback" && (
+              <p className="mt-2 text-[11px] text-amber-800">
+                自動コピーがブロックされたため、下のテキストを長押しして「すべて選択 → コピー」してください。
+              </p>
+            )}
+
+            {showStructureText && (
+              <textarea
+                id="masked-structure-textarea"
+                readOnly
+                value={maskedStructureSummary}
+                rows={10}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mt-2.5 w-full rounded-lg border border-hairline bg-card p-2.5 font-mono text-[11px] leading-relaxed text-ink focus:border-brand focus:outline-none"
+              />
+            )}
+          </div>
 
           {/* Merge / Replace mode for Holdings CSV */}
           {preview.kind === "SBI_HOLDINGS" && (

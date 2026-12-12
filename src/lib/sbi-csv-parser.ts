@@ -1142,3 +1142,200 @@ export function parseSbiTradesCsv(
     rawMatrixPreview,
   };
 }
+
+const KNOWN_CATEGORY_PATTERNS = [
+  /^(特定|一般|NISA|旧NISA|ジュニアNISA|つみたて|成長)/i,
+  /(預り|投資枠|口座)$/,
+  /^(東証|名証|福証|札証|PTS|SOR|JNX|NASDAQ|NYSE|AMEX|米国|国内)$/i,
+  /^(JPY|USD|日本円|米ドル|円貨|外貨)$/i,
+  /(買付|売却|現物買|現物売|現買|現売|定期|再投資|受取|申告分離|源泉徴収)/,
+];
+
+function maskSingleCell(rawCell: string, isFirstCol: boolean): string {
+  const trimmed = rawCell.trim();
+  if (!trimmed || /^-+$/.test(toHalfWidth(trimmed))) return trimmed;
+
+  const half = toHalfWidth(trimmed);
+
+  // Preserve date shape only
+  if (/^\d{4}[/.-]\d{1,2}[/.-]\d{1,2}/.test(half)) {
+    return "YYYY/MM/DD";
+  }
+  if (/^\d{2}[/.-]\d{1,2}[/.-]\d{1,2}/.test(half)) {
+    return "YY/MM/DD";
+  }
+
+  // Preserve total/summary labels in first column (masking any digits)
+  if (isFirstCol && (half.includes("合計") || half.includes("小計"))) {
+    return trimmed.replace(/[0-9０-９]+/g, "X");
+  }
+
+  // Preserve categorical labels (account type, market, trade side, currency)
+  if (KNOWN_CATEGORY_PATTERNS.some((re) => re.test(half))) {
+    return trimmed.replace(/[0-9０-９]+/g, "X");
+  }
+
+  // Mask numeric cells while preserving sign, decimal presence, and unit suffix (e.g. 口, 株, 円, %)
+  const numMatch = half.match(
+    /^([+−-])?([¥￥$])?([\d,]+(?:\.\d+)?)\s*(%|％|口|株|円|USD|JPY)?$/i,
+  );
+  if (numMatch) {
+    const sign = numMatch[1] ? (numMatch[1] === "+" ? "+" : "-") : "";
+    const prefix = numMatch[2] ?? "";
+    const hasDecimal = numMatch[3].includes(".");
+    const unit = numMatch[4] ?? "";
+    const dummyVal = hasDecimal ? "12.34" : "1000";
+    return `${sign}${prefix}${dummyVal}${unit}`;
+  }
+
+  // Combined code + name (e.g. "7203 トヨタ自動車", "141A トライアル...", "AAPL Apple Inc.")
+  if (/^[0-9]{4}[\s:/-]+.+$/.test(half)) {
+    return "<4桁コード> <名称>";
+  }
+  if (/^[0-9][0-9A-Za-z]{3}[\s:/-]+.+$/.test(half)) {
+    return "<4桁英数コード> <名称>";
+  }
+  if (/^[0-9A-Za-z]{6,12}[\s:/-]+.+$/.test(half)) {
+    return "<英数コード> <名称>";
+  }
+  if (/^[A-Z]{1,5}(?:\.[A-Z])?[\s/・:]+.+$/.test(half)) {
+    return "<ティッカー> <名称>";
+  }
+
+  // Standalone code or ticker
+  if (/^[0-9]{4}$/.test(half)) return "<4桁コード>";
+  if (/^[0-9][0-9A-Za-z]{3}$/.test(half)) return "<4桁英数コード>";
+  if (/^[A-Z]{1,5}(?:\.[A-Z])?$/.test(half)) return "<ティッカー>";
+
+  return "<テキスト>";
+}
+
+function isLikelyHeaderRow(cols: string[]): boolean {
+  const nonEmpty = cols.filter((c) => c.trim() !== "");
+  if (nonEmpty.length < 3) return false;
+  const headerKeywords = [
+    "銘柄",
+    "ファンド",
+    "コード",
+    "ティッカー",
+    "数量",
+    "口数",
+    "株数",
+    "取得単価",
+    "基準価額",
+    "現在値",
+    "評価額",
+    "買付日",
+    "約定日",
+    "受渡日",
+    "預り",
+    "損益",
+    "前日比",
+    "取引",
+  ];
+  let hits = 0;
+  for (const col of nonEmpty) {
+    const norm = normalizeHeaderToken(col);
+    if (headerKeywords.some((kw) => norm.includes(normalizeHeaderToken(kw)))) {
+      hits += 1;
+    }
+  }
+  return hits >= 2;
+}
+
+export function buildMaskedCsvStructureSummary(params: {
+  rawText: string;
+  encoding: string;
+  detectedFormat: string;
+  validCount: number;
+  errorCount: number;
+  skippedSections?: string[];
+}): string {
+  const matrix = parseCsvMatrix(params.rawText);
+  const lines: string[] = [
+    "=== Kabu Log Folio CSV構造診断（個人情報・数値自動マスク済） ===",
+    `文字コード: ${params.encoding}`,
+    `自動判定: ${params.detectedFormat}`,
+    `総行数: ${matrix.length} / 取込対象: ${params.validCount}件 / エラー: ${params.errorCount}件`,
+  ];
+
+  if (params.skippedSections && params.skippedSections.length > 0) {
+    lines.push(`除外セクション: ${params.skippedSections.join(" / ")}`);
+  }
+
+  lines.push("");
+
+  let samplesInCurrentBlock = 0;
+  let totalShownInCurrentBlock = false;
+  let seenAnyTable = false;
+  let preambleShown = 0;
+
+  for (let i = 0; i < matrix.length; i += 1) {
+    const cols = matrix[i];
+    const nonEmpty = cols.filter((c) => c.trim() !== "");
+    if (nonEmpty.length === 0) continue;
+
+    const rowNo = i + 1;
+
+    // 1. Section title row (1-2 non-empty cells that aren't total rows)
+    const section = classifySectionHeaderRow(cols);
+    if (section) {
+      lines.push(`[L${rowNo} セクション] ${section.label.replace(/[0-9０-９]{5,}/g, "<MASKED>")}`);
+      samplesInCurrentBlock = 0;
+      totalShownInCurrentBlock = false;
+      seenAnyTable = true;
+      continue;
+    }
+
+    // 2. Table header row
+    if (isLikelyHeaderRow(cols)) {
+      lines.push(`[L${rowNo} ヘッダー(${cols.length}列)] ${cols.join(" | ")}`);
+      samplesInCurrentBlock = 0;
+      totalShownInCurrentBlock = false;
+      seenAnyTable = true;
+      continue;
+    }
+
+    // 3. Before any section/header: keep up to 4 masked preamble lines (skipping personal info labels)
+    if (!seenAnyTable) {
+      if (preambleShown < 4) {
+        const joined = nonEmpty.join(" | ");
+        const safePreamble = /(氏名|お客様|口座番号|部店|ログイン|ID)/i.test(
+          joined,
+        )
+          ? "<個人情報行をマスク>"
+          : cols
+              .filter((c) => c.trim() !== "")
+              .map((c, idx) =>
+                idx === 0 && !/[0-9０-９]{4,}/.test(c)
+                  ? c
+                  : maskSingleCell(c, idx === 0),
+              )
+              .join(" | ");
+        lines.push(`[L${rowNo} 先頭行] ${safePreamble}`);
+        preambleShown += 1;
+      }
+      continue;
+    }
+
+    // 4. Total / summary row
+    if (isSummaryOrTotalRow(cols)) {
+      if (!totalShownInCurrentBlock) {
+        const masked = cols.map((c, idx) => maskSingleCell(c, idx === 0));
+        lines.push(`[L${rowNo} 合計行] ${masked.join(" | ")}`);
+        totalShownInCurrentBlock = true;
+      }
+      continue;
+    }
+
+    // 5. Up to 2 masked sample data rows per block
+    if (samplesInCurrentBlock < 2) {
+      const masked = cols.map((c, idx) => maskSingleCell(c, idx === 0));
+      lines.push(`[L${rowNo} 例${samplesInCurrentBlock + 1}] ${masked.join(" | ")}`);
+      samplesInCurrentBlock += 1;
+    }
+  }
+
+  return lines.join("\n");
+}
+
