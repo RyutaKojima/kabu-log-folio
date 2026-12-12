@@ -1127,7 +1127,7 @@ export function ImportView() {
                     <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
                       {item.kind === "SBI_TRADES" ? "約定履歴" : "保有証券"}
                     </span>
-                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-muted">
+                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                       {item.encoding}
                     </span>
                   </div>

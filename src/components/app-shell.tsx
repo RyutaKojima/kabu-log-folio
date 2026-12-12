@@ -203,7 +203,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     className={`tabular-nums rounded-md px-1.5 py-0.5 text-xs ${
                       active
                         ? "bg-white text-brand shadow-2xs"
-                        : "bg-subtle text-ink-muted"
+                        : "bg-subtle text-ink-secondary"
                     }`}
                   >
                     {count}
