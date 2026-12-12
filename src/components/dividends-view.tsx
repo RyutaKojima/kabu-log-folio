@@ -1240,7 +1240,7 @@ export function DividendsView() {
 
         {/* 12-Month Bars */}
         <div className="mt-5">
-          <div className="grid grid-cols-12 items-end gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-12 items-end gap-1 sm:gap-2.5">
             {monthlyData.buckets.map((bucket) => {
               const heightPct =
                 monthlyData.maxAmount > 0
@@ -1261,14 +1261,14 @@ export function DividendsView() {
                       prev === bucket.month ? null : bucket.month,
                     )
                   }
-                  className={`group flex flex-col items-center rounded-lg px-0.5 py-1.5 transition-colors ${
+                  className={`group flex min-w-0 flex-col items-center rounded-lg px-0.5 py-1.5 transition-colors ${
                     isSelected
                       ? "bg-brand-soft ring-1 ring-brand/30"
                       : "hover:bg-subtle/80"
                   }`}
                   title={`${bucket.month}月: ${formatJpyMasked(bucket.amountJpy, privacyMode)}`}
                 >
-                  <span className="tabular-nums mb-1.5 hidden text-[10px] font-medium text-ink-secondary sm:block">
+                  <span className="tabular-nums mb-1.5 hidden h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium text-ink-secondary sm:flex">
                     {bucket.amountJpy > 0
                       ? privacyMode
                         ? "•••"
@@ -1296,7 +1296,7 @@ export function DividendsView() {
                     />
                   </div>
                   <span
-                    className={`tabular-nums mt-1.5 text-[11px] font-medium ${
+                    className={`tabular-nums mt-1.5 flex h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium tracking-tight sm:text-[11px] sm:tracking-normal ${
                       isSelected ? "font-bold text-brand" : "text-ink-muted"
                     }`}
                   >

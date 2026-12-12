@@ -13,10 +13,18 @@ import {
   formatDateJP,
   formatJpyMasked,
   formatQuantity,
+  getDividendSymbolKey,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
-import type { AccountType, Market, Trade, TradeSide } from "@/lib/types";
+import type {
+  AccountType,
+  Market,
+  PriceHistoryRange,
+  Trade,
+  TradeSide,
+} from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { StockPriceChart } from "./stock-price-chart";
 
 type TradeDisplayMode = "flat" | "monthly";
 type PageSizeOption = 30 | 50 | 100 | 0; // 0 means all
@@ -120,6 +128,7 @@ export function TradesView() {
     trades,
     usdJpyRate,
     privacyMode,
+    dataMode,
     addTrade,
     updateTrade,
     deleteTrade,
@@ -174,6 +183,64 @@ export function TradesView() {
     () => trades.find((t) => t.id === selectedTradeId) ?? null,
     [trades, selectedTradeId],
   );
+
+  const selectedTradeChartContext = useMemo(() => {
+    if (!selectedTrade) return null;
+    const symKey = getDividendSymbolKey(selectedTrade);
+    const symbolTrades = trades
+      .filter((t) => getDividendSymbolKey(t) === symKey)
+      .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate));
+    const matchingHoldings = holdings.filter(
+      (h) => getDividendSymbolKey(h) === symKey,
+    );
+
+    let currentPrice = selectedTrade.price;
+    let avgCost: number | undefined;
+    let updatedAt: string | undefined = symbolTrades[0]?.tradeDate.slice(0, 10);
+
+    if (matchingHoldings.length > 0) {
+      let totalQty = 0;
+      let weightedCost = 0;
+      let latestUpdated = "";
+      let latestPrice = matchingHoldings[0].currentPrice;
+      for (const h of matchingHoldings) {
+        totalQty += h.quantity;
+        weightedCost += h.avgCost * h.quantity;
+        if (h.updatedAt >= latestUpdated) {
+          latestUpdated = h.updatedAt;
+          latestPrice = h.currentPrice;
+        }
+      }
+      currentPrice = latestPrice;
+      avgCost = totalQty > 0 ? weightedCost / totalQty : undefined;
+      if (latestUpdated) {
+        updatedAt = latestUpdated;
+      }
+    } else if (symbolTrades.length > 0) {
+      currentPrice = symbolTrades[0].price;
+    }
+
+    const refIso = (updatedAt ?? selectedTrade.tradeDate).slice(0, 10);
+    const tradeIso = selectedTrade.tradeDate.slice(0, 10);
+    const refMs = Date.parse(`${refIso}T00:00:00Z`);
+    const tradeMs = Date.parse(`${tradeIso}T00:00:00Z`);
+    const diffDays =
+      Number.isFinite(refMs) && Number.isFinite(tradeMs)
+        ? Math.max(0, (refMs - tradeMs) / 86_400_000)
+        : 0;
+    const defaultRange: PriceHistoryRange =
+      diffDays > 1050 ? "all" : diffDays > 350 ? "3y" : "1y";
+
+    return {
+      symKey,
+      symbolTrades,
+      currentPrice,
+      avgCost,
+      updatedAt,
+      isCurrentlyHeld: matchingHoldings.length > 0,
+      defaultRange,
+    };
+  }, [selectedTrade, trades, holdings]);
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
@@ -1222,7 +1289,7 @@ export function TradesView() {
         >
           <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="relative z-10 isolate max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -1532,6 +1599,110 @@ export function TradesView() {
                 </div>
               )}
             </div>
+
+            {/* Embedded Price Trend & Trade Timing Chart */}
+            {selectedTradeChartContext && (
+              <div className="mt-5 border-t border-hairline pt-4">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold text-ink-secondary">
+                      価格推移・売買タイミング
+                    </h3>
+                    {!selectedTradeChartContext.isCurrentlyHeld && (
+                      <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                        売却済銘柄
+                      </span>
+                    )}
+                  </div>
+                  <Link
+                    href={`/charts?symbol=${encodeURIComponent(selectedTradeChartContext.symKey)}`}
+                    className="text-xs font-semibold text-brand hover:underline"
+                  >
+                    大きいチャートで見る →
+                  </Link>
+                </div>
+
+                <StockPriceChart
+                  key={`${selectedTradeChartContext.symKey}-${selectedTradeChartContext.defaultRange}`}
+                  symbol={selectedTrade.symbol}
+                  name={selectedTrade.name}
+                  market={selectedTrade.market}
+                  currency={selectedTrade.currency}
+                  currentPrice={selectedTradeChartContext.currentPrice}
+                  avgCost={selectedTradeChartContext.avgCost}
+                  updatedAt={selectedTradeChartContext.updatedAt}
+                  trades={selectedTradeChartContext.symbolTrades}
+                  dataMode={dataMode}
+                  compact
+                  defaultRange={selectedTradeChartContext.defaultRange}
+                  highlightedTradeId={selectedTrade.id}
+                  onSelectTrade={(trade) => {
+                    if (trade && trade.id !== selectedTrade.id) {
+                      setSelectedTradeId(trade.id);
+                      setEditingMemoTradeId(null);
+                      setConfirmDeleteId(null);
+                    }
+                  }}
+                />
+
+                {selectedTradeChartContext.symbolTrades.length > 1 && (
+                  <div className="mt-3 rounded-xl border border-hairline bg-subtle/45 p-3">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-ink-secondary">
+                      <span>
+                        この銘柄の売買履歴（全
+                        {selectedTradeChartContext.symbolTrades.length}件）
+                      </span>
+                      <span className="text-[10px] font-normal text-ink-muted">
+                        クリックで表示中の売買を切替
+                      </span>
+                    </div>
+                    <div className="mt-2 max-h-36 divide-y divide-hairline overflow-y-auto rounded-lg border border-hairline bg-card">
+                      {selectedTradeChartContext.symbolTrades.map((t) => {
+                        const isCurrent = t.id === selectedTrade.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTradeId(t.id);
+                              setEditingMemoTradeId(null);
+                              setConfirmDeleteId(null);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                              isCurrent
+                                ? "bg-brand-soft/70 font-semibold text-ink"
+                                : "hover:bg-subtle/60"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="tabular-nums text-[11px] text-ink-secondary">
+                                {formatDateJP(t.tradeDate)}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  t.side === "BUY"
+                                    ? "bg-brand-soft text-brand"
+                                    : "bg-amber-50 text-amber-800"
+                                }`}
+                              >
+                                {SIDE_LABELS[t.side]}
+                              </span>
+                              <span className="truncate text-[10px] text-ink-muted">
+                                {ACCOUNT_LABELS[t.accountType]}
+                              </span>
+                            </div>
+                            <div className="tabular-nums shrink-0 text-[11px] text-ink">
+                              {formatQuantity(t.quantity, t.market)} ×{" "}
+                              {formatCurrency(t.price, t.currency)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
