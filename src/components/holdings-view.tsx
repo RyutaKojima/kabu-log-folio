@@ -814,7 +814,7 @@ export function HoldingsView() {
                           {SIDE_LABELS[trade.side]}
                         </span>
                         <span className="tabular-nums text-ink">
-                          {formatQuantity(trade.quantity)} ×{" "}
+                          {formatQuantity(trade.quantity, trade.market)} ×{" "}
                           {formatCurrency(trade.price, trade.currency)}
                         </span>
                       </div>

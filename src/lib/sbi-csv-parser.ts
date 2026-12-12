@@ -58,11 +58,12 @@ export const SAMPLE_SBI_HOLDINGS_CSV = `保有証券一覧
 ｅＭＡＸＩＳ Ｓｌｉｍ 米国株式（Ｓ＆Ｐ５００）,"60,000口",,"23,333","31,000","140,000","186,000","+46,000",再投資`;
 
 export const SAMPLE_SBI_TRADES_CSV = `約定履歴照会
-対象期間,2026/12/01〜2026/12/11
+商品指定,すべての商品
 
 約定日,銘柄,銘柄コード,市場,取引,期限,預り,課税,約定数量,約定単価,手数料/諸経費等,税額,受渡日,受渡金額/決済損益
 2026/12/11,任天堂,7974,東証,株式現物買,--,特定,--,100,"8,920",0,0,2026/12/15,"892,000"
-2026/12/10,三菱商事,8058,東証,株式現物買,--,NISA(成長),--,200,"2,745",0,0,2026/12/14,"549,000"
+2026/12/10,ｅＭＡＸＩＳ Ｓｌｉｍ 全世界株式（オール・カントリー）,,,投信金額買付,--,NISA(つ),--,"12,453","26,767",--,--,2026/12/16,"33,333"
+2026/12/10,三菱商事,8058,東証,株式現物買,--,NISA(成),--,200,"2,745",0,0,2026/12/14,"549,000"
 2026/12/08,三菱UFJフィナンシャル・グループ,8306,東証,株式現物買,--,NISA(成長),--,100,"1,810",0,0,2026/12/10,"181,000"
 2026/12/05,トヨタ自動車,7203,東証,株式現物売,--,特定,申告分離,100,"2,960",0,5688,2026/12/09,"290,312"`;
 
@@ -256,10 +257,20 @@ function normalizeAccountType(raw: string | undefined): AccountType {
   ) {
     return "NISA_LEGACY";
   }
-  if (s.includes("つみたて") || s.includes("積立") || s.includes("TSUMITATE")) {
+  if (
+    s.includes("つみたて") ||
+    s.includes("積立") ||
+    s.includes("TSUMITATE") ||
+    s.includes("(つ)")
+  ) {
     return "NISA_TSUMITATE";
   }
-  if (s.includes("NISA") || s.includes("成長") || s.includes("非課税")) {
+  if (
+    s.includes("NISA") ||
+    s.includes("成長") ||
+    s.includes("(成)") ||
+    s.includes("非課税")
+  ) {
     return "NISA_GROWTH";
   }
   if (s.includes("一般") || s.includes("GENERAL")) {
@@ -377,8 +388,12 @@ function extractSymbolAndName(
 
 function normalizeTradeSide(raw: string | undefined): TradeSide | null {
   const s = toHalfWidth(raw ?? "").toUpperCase();
+  // Check redemptions (解約/買取/償還) BEFORE checking "買" because "買取" means selling a mutual fund
   if (
     s.includes("売") ||
+    s.includes("解約") ||
+    s.includes("買取") ||
+    s.includes("償還") ||
     s.includes("SELL") ||
     s === "現売" ||
     s === "信売" ||
@@ -1151,12 +1166,23 @@ export function parseHoldingsWithManualMapping(
 export function getTradeDuplicateKey(
   t: Pick<
     Trade,
-    "tradeDate" | "symbol" | "side" | "quantity" | "price" | "accountType"
+    | "tradeDate"
+    | "symbol"
+    | "name"
+    | "market"
+    | "side"
+    | "quantity"
+    | "price"
+    | "accountType"
   >,
 ): string {
+  const identity =
+    t.market === "FUND" || t.symbol === "投信"
+      ? `FUND:${t.name.trim()}`
+      : t.symbol.toUpperCase();
   return [
     t.tradeDate,
-    t.symbol.toUpperCase(),
+    identity,
     t.side,
     t.quantity,
     t.price,
@@ -1225,8 +1251,8 @@ export function parseSbiTradesCsv(
     "口座区分",
     "口座",
   ]);
-  const idxQty = findColumnIndex(headers, ["約定数量", "数量", "株数"]);
-  const idxPrice = findColumnIndex(headers, ["約定単価", "単価"]);
+  const idxQty = findColumnIndex(headers, ["約定数量", "数量", "株数", "口数"]);
+  const idxPrice = findColumnIndex(headers, ["約定単価", "単価", "基準価額"]);
   const idxFee = findColumnIndex(headers, ["手数料/諸経費等", "手数料"]);
   const idxTax = findColumnIndex(headers, ["税額", "税金"]);
   const idxSettlement = findColumnIndex(headers, [
@@ -1248,16 +1274,32 @@ export function parseSbiTradesCsv(
     const primaryCell = cols[idxSymbol];
     const nameCell =
       idxName !== -1 && idxName !== idxSymbol ? cols[idxName] : undefined;
-    const { symbol, name } = extractSymbolAndName(primaryCell, nameCell);
-    const side = normalizeTradeSide(cols[idxSide]);
+    const sideRaw = cols[idxSide] ?? "";
+    const marketRaw = idxMarket !== -1 ? (cols[idxMarket] ?? "").trim() : "";
+
+    const isMutualFundTrade =
+      sideRaw.includes("投信") ||
+      sideRaw.includes("ファンド") ||
+      (!primaryCell?.trim() && !marketRaw && Boolean(nameCell?.trim()));
+
+    const extracted = isMutualFundTrade
+      ? {
+          symbol: "投信",
+          name: (nameCell ?? primaryCell ?? "").trim(),
+        }
+      : extractSymbolAndName(primaryCell, nameCell);
+
+    const { symbol, name } = extracted;
+    const side = normalizeTradeSide(sideRaw);
     const quantity = parseNumber(cols[idxQty]);
     const price = parseNumber(cols[idxPrice]);
 
-    const rawSummary = `${cols[idxDate] ?? ""} / ${symbol || name || "不明"} / ${cols[idxSide] ?? ""}`;
+    const rawSummary = `${cols[idxDate] ?? ""} / ${symbol === "投信" ? name : symbol || name || "不明"} / ${sideRaw}`;
 
     if (
       !tradeDate ||
       !symbol ||
+      !name ||
       !side ||
       quantity === null ||
       quantity <= 0 ||
@@ -1268,7 +1310,7 @@ export function parseSbiTradesCsv(
         rowNumber,
         status: "error",
         reason:
-          "必須項目（約定日・銘柄コード・売買区分・数量・単価）の形式が不正です",
+          "必須項目（約定日・銘柄・売買区分・数量・単価）の形式が不正です",
         rawSummary,
       });
       continue;
@@ -1278,12 +1320,14 @@ export function parseSbiTradesCsv(
       idxAccount !== -1 ? cols[idxAccount] : undefined,
     );
     const currencyRaw = idxCurrency !== -1 ? cols[idxCurrency] : undefined;
-    const { market, currency } = detectMarketAndCurrency(
-      symbol,
-      idxMarket !== -1 ? cols[idxMarket] : undefined,
-      currencyRaw,
-      isForeignFormat ? "US" : undefined,
-    );
+    const { market, currency } = isMutualFundTrade
+      ? { market: "FUND" as Market, currency: "JPY" as Currency }
+      : detectMarketAndCurrency(
+          symbol,
+          marketRaw || undefined,
+          currencyRaw,
+          isForeignFormat ? "US" : undefined,
+        );
 
     const fee = (idxFee !== -1 ? parseNumber(cols[idxFee]) : null) ?? 0;
     const tax = (idxTax !== -1 ? parseNumber(cols[idxTax]) : null) ?? 0;
@@ -1299,8 +1343,9 @@ export function parseSbiTradesCsv(
       (currencyRaw ?? "").includes("円") ||
       (currencyRaw ?? "").toUpperCase().includes("JPY");
 
+    const unitDivisor = market === "FUND" ? 10000 : 1;
     const computedJpy = Math.round(
-      quantity * price * (fxRate ?? 1) +
+      (quantity * price * (fxRate ?? 1)) / unitDivisor +
         (side === "BUY"
           ? (fee + tax) * (fxRate ?? 1)
           : -(fee + tax) * (fxRate ?? 1)),
@@ -1314,7 +1359,7 @@ export function parseSbiTradesCsv(
     }
 
     const trade: Trade = {
-      id: `imp-trade-${Date.now()}-${rowNumber}-${symbol}`,
+      id: `imp-trade-${Date.now()}-${rowNumber}-${market === "FUND" ? hashFundName(name) : symbol}`,
       tradeDate,
       settlementDate:
         idxSettlementDate !== -1
@@ -1360,7 +1405,7 @@ export function parseSbiTradesCsv(
     encoding,
     detectedFormat: isForeignFormat
       ? "SBI証券 外国株式 約定履歴CSV"
-      : "SBI証券 国内株式 約定履歴CSV",
+      : "SBI証券 約定履歴CSV（株式・投資信託対応）",
     rows: parsedRows,
     validCount: parsedRows.filter((r) => r.status === "valid").length,
     duplicateCount: parsedRows.filter((r) => r.status === "duplicate").length,
