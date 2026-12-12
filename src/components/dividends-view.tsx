@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -20,8 +20,10 @@ import {
 import { usePortfolio } from "@/lib/portfolio-context";
 import type {
   AccountType,
+  AutoDividendInfoItem,
   Currency,
   DividendForecast,
+  DividendForecastSource,
   DividendRecord,
   Holding,
   Market,
@@ -31,6 +33,67 @@ import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 type ActiveTab = "forecast" | "history";
 type ChartMode = "forecast" | "actual";
 type TaxDisplayMode = "net" | "gross";
+
+interface AutoFetchSummary {
+  tone: "success" | "info" | "error";
+  title: string;
+  detail?: string;
+}
+
+const FORECAST_SOURCE_BADGE: Record<
+  DividendForecastSource,
+  { label: string; className: string }
+> = {
+  auto: {
+    label: "自動取得",
+    className: "bg-emerald-50 text-gain border-emerald-200",
+  },
+  manual: {
+    label: "手動",
+    className: "bg-brand-soft text-brand border-brand/20",
+  },
+  sample: {
+    label: "サンプル",
+    className: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+};
+
+function buildAutoForecastFromApi(
+  item: AutoDividendInfoItem,
+  todayIso: string,
+): DividendForecast | null {
+  if (
+    item.status !== "ok" ||
+    typeof item.annualDividendPerShare !== "number" ||
+    item.annualDividendPerShare <= 0
+  ) {
+    return null;
+  }
+  const exInfo = item.latestExDate
+    ? `最新権利落ち ${formatDateJP(item.latestExDate)}`
+    : "";
+  const countInfo =
+    item.paymentCount && item.paymentCount > 0
+      ? `直近1年実績 ${item.paymentCount}回合計`
+      : "直近1年実績ベース";
+  const jpNote = item.market === "JP" ? "・支払月は権利落ち+3ヶ月目安" : "";
+
+  return {
+    symbol: item.symbol.trim().toUpperCase(),
+    annualDividendPerShare: item.annualDividendPerShare,
+    currency: item.currency ?? (item.market === "US" ? "USD" : "JPY"),
+    paymentMonths:
+      item.paymentMonths && item.paymentMonths.length > 0
+        ? item.paymentMonths
+        : item.market === "US"
+          ? [3, 6, 9, 12]
+          : [6, 12],
+    note: [countInfo, exInfo].filter(Boolean).join(" / ") + jpNote,
+    source: "auto",
+    sourceLabel: item.sourceLabel ?? "Yahoo Finance (直近1年実績)",
+    updatedAt: todayIso,
+  };
+}
 
 interface ForecastRow {
   holding: Holding;
@@ -65,7 +128,9 @@ export function DividendsView() {
     dividends,
     dividendForecasts,
     usdJpyRate,
+    dataMode,
     upsertDividendForecast,
+    mergeDividendForecasts,
     deleteDividendForecast,
     addDividend,
     deleteDividend,
@@ -77,6 +142,12 @@ export function DividendsView() {
   const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
+
+  // Auto-fetch state
+  const [autoFetching, setAutoFetching] = useState(false);
+  const [autoFetchSummary, setAutoFetchSummary] =
+    useState<AutoFetchSummary | null>(null);
+  const autoSyncedSymbolsRef = useRef<Set<string>>(new Set());
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
@@ -106,6 +177,14 @@ export function DividendsView() {
   const [forecastPerShareDraft, setForecastPerShareDraft] = useState("");
   const [forecastMonthsDraft, setForecastMonthsDraft] = useState<number[]>([]);
   const [forecastNoteDraft, setForecastNoteDraft] = useState("");
+  const [draftSource, setDraftSource] =
+    useState<DividendForecastSource>("manual");
+  const [draftSourceLabel, setDraftSourceLabel] = useState<string | undefined>(
+    undefined,
+  );
+  const [singleFetchLoading, setSingleFetchLoading] = useState(false);
+  const [singleFetchResult, setSingleFetchResult] =
+    useState<AutoDividendInfoItem | null>(null);
 
   // Add dividend record modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -326,6 +405,212 @@ export function DividendsView() {
     [filteredDividends],
   );
 
+  // Unique stock targets (JP & US) eligible for auto-fetching
+  const fetchableStockTargets = useMemo(() => {
+    const map = new Map<string, { symbol: string; market: Market }>();
+    for (const h of holdings) {
+      if (h.market === "FUND" || !h.symbol.trim()) continue;
+      const key = getDividendSymbolKey(h);
+      if (!map.has(key)) {
+        map.set(key, { symbol: h.symbol.trim().toUpperCase(), market: h.market });
+      }
+    }
+    return Array.from(map.values());
+  }, [holdings]);
+
+  const fundCount = useMemo(
+    () =>
+      new Set(
+        holdings
+          .filter((h) => h.market === "FUND")
+          .map((h) => getDividendSymbolKey(h)),
+      ).size,
+    [holdings],
+  );
+
+  const runBulkAutoFetch = useCallback(
+    async (
+      targets: Array<{ symbol: string; market: Market }>,
+      options: { silentIfEmpty?: boolean; autoTriggered?: boolean } = {},
+    ) => {
+      if (targets.length === 0) {
+        if (!options.silentIfEmpty) {
+          setAutoFetchSummary({
+            tone: "info",
+            title: "自動取得対象の日本株・米国株がありません。",
+            detail:
+              fundCount > 0
+                ? "投資信託は外部APIの対象外のため、各行の「設定」から手動で入力してください。"
+                : undefined,
+          });
+        }
+        return;
+      }
+
+      setAutoFetching(true);
+      try {
+        const res = await fetch("/api/dividend-info", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: targets }),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          results?: AutoDividendInfoItem[];
+          error?: string;
+        } | null;
+
+        if (!res.ok || !body || !Array.isArray(body.results)) {
+          throw new Error(
+            body?.error ||
+              `配当情報の自動取得に失敗しました (HTTP ${res.status})。`,
+          );
+        }
+
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const incoming: DividendForecast[] = [];
+        let noDivCount = 0;
+        let errorCount = 0;
+
+        for (const item of body.results) {
+          if (item.status === "ok") {
+            const fc = buildAutoForecastFromApi(item, todayIso);
+            if (fc) incoming.push(fc);
+          } else if (item.status === "no_dividend") {
+            noDivCount += 1;
+          } else if (item.status === "error") {
+            errorCount += 1;
+          }
+        }
+
+        const { appliedCount, skippedManualCount } = mergeDividendForecasts(
+          incoming,
+          { overwriteManual: false },
+        );
+
+        const details: string[] = [];
+        if (skippedManualCount > 0) {
+          details.push(`手動設定を保護: ${skippedManualCount}銘柄`);
+        }
+        if (noDivCount > 0) {
+          details.push(`直近1年無配: ${noDivCount}銘柄`);
+        }
+        if (fundCount > 0) {
+          details.push(`投資信託（対象外）: ${fundCount}銘柄`);
+        }
+        if (errorCount > 0) {
+          details.push(`取得失敗: ${errorCount}銘柄`);
+        }
+
+        if (appliedCount > 0) {
+          setAutoFetchSummary({
+            tone: "success",
+            title: options.autoTriggered
+              ? `未設定の保有銘柄（${appliedCount}銘柄）の配当情報を自動取得しました（Yahoo Finance 直近1年実績ベース）`
+              : `${appliedCount}銘柄の配当情報を最新実績（Yahoo Finance 直近1年合計）で更新しました`,
+            detail: details.length > 0 ? details.join(" / ") : undefined,
+          });
+        } else if (errorCount > 0 && errorCount === body.results.length) {
+          setAutoFetchSummary({
+            tone: "error",
+            title: "市場データAPIから配当情報を取得できませんでした。",
+            detail:
+              "ネットワーク環境や一時的な制限の可能性があります。時間をおいて再試行するか、各銘柄の「編集」から手動で設定してください。",
+          });
+        } else {
+          setAutoFetchSummary({
+            tone: "info",
+            title: "新しく更新された銘柄はありませんでした。",
+            detail: details.length > 0 ? details.join(" / ") : undefined,
+          });
+        }
+      } catch (err) {
+        if (!options.autoTriggered) {
+          setAutoFetchSummary({
+            tone: "error",
+            title:
+              err instanceof Error
+                ? err.message
+                : "配当情報の自動取得に失敗しました。",
+            detail:
+              "時間をおいて再試行するか、各銘柄の「編集」から手動設定をご利用ください。",
+          });
+        }
+      } finally {
+        setAutoFetching(false);
+      }
+    },
+    [fundCount, mergeDividendForecasts],
+  );
+
+  // In real-data mode, automatically fetch missing JP/US stock dividend info once per session
+  useEffect(() => {
+    if (dataMode !== "real" || fetchableStockTargets.length === 0) return;
+
+    const missingTargets = fetchableStockTargets.filter((t) => {
+      const key = t.symbol.toUpperCase();
+      return !dividendForecasts[key] && !autoSyncedSymbolsRef.current.has(key);
+    });
+
+    if (missingTargets.length === 0) return;
+    for (const t of missingTargets) {
+      autoSyncedSymbolsRef.current.add(t.symbol.toUpperCase());
+    }
+
+    let cancelled = false;
+    void fetch("/api/dividend-info", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: missingTargets }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { results?: AutoDividendInfoItem[] } | null) => {
+        if (cancelled || !body || !Array.isArray(body.results)) return;
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const incoming: DividendForecast[] = [];
+        let noDivCount = 0;
+
+        for (const item of body.results) {
+          if (item.status === "ok") {
+            const fc = buildAutoForecastFromApi(item, todayIso);
+            if (fc) incoming.push(fc);
+          } else if (item.status === "no_dividend") {
+            noDivCount += 1;
+          }
+        }
+
+        if (incoming.length > 0) {
+          const { appliedCount } = mergeDividendForecasts(incoming, {
+            overwriteManual: false,
+          });
+          if (appliedCount > 0) {
+            const detailParts = [
+              noDivCount > 0 ? `無配: ${noDivCount}銘柄` : null,
+              fundCount > 0 ? `投資信託は手動設定` : null,
+            ].filter(Boolean);
+            setAutoFetchSummary({
+              tone: "success",
+              title: `未設定だった ${appliedCount}銘柄の配当情報を自動取得しました（Yahoo Finance 直近1年実績ベース）`,
+              detail:
+                detailParts.length > 0 ? detailParts.join(" / ") : undefined,
+            });
+          }
+        }
+      })
+      .catch(() => {
+        // Silent fallback on automatic background fetch; user can always click the manual button
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    dataMode,
+    fetchableStockTargets,
+    dividendForecasts,
+    mergeDividendForecasts,
+    fundCount,
+  ]);
+
   // Open forecast editor
   const openEditForecast = (row: ForecastRow) => {
     setEditingTarget({
@@ -345,9 +630,63 @@ export function DividendsView() {
           : [6, 12],
     );
     setForecastNoteDraft(row.forecast?.note ?? "");
+    setDraftSource(row.forecast?.source ?? "manual");
+    setDraftSourceLabel(row.forecast?.sourceLabel);
+    setSingleFetchResult(null);
+    setSingleFetchLoading(false);
+  };
+
+  const handleFetchSingleDividend = async () => {
+    if (!editingTarget || editingTarget.market === "FUND") return;
+    setSingleFetchLoading(true);
+    setSingleFetchResult(null);
+    try {
+      const res = await fetch(
+        `/api/dividend-info?symbol=${encodeURIComponent(
+          editingTarget.symbolKey,
+        )}&market=${encodeURIComponent(editingTarget.market)}`,
+      );
+      const item = (await res.json().catch(() => null)) as
+        | AutoDividendInfoItem
+        | null;
+      if (!item) {
+        setSingleFetchResult({
+          symbol: editingTarget.symbolKey,
+          market: editingTarget.market,
+          status: "error",
+          message: `市場データAPIから応答を取得できませんでした (HTTP ${res.status})。`,
+        });
+        return;
+      }
+      setSingleFetchResult(item);
+      if (item.status === "ok") {
+        const fc = buildAutoForecastFromApi(
+          item,
+          new Date().toISOString().slice(0, 10),
+        );
+        if (fc) {
+          setForecastPerShareDraft(String(fc.annualDividendPerShare));
+          setForecastMonthsDraft(fc.paymentMonths);
+          setForecastNoteDraft(fc.note ?? "");
+          setDraftSource("auto");
+          setDraftSourceLabel(fc.sourceLabel);
+        }
+      }
+    } catch {
+      setSingleFetchResult({
+        symbol: editingTarget.symbolKey,
+        market: editingTarget.market,
+        status: "error",
+        message: "市場データAPIへの接続に失敗しました。",
+      });
+    } finally {
+      setSingleFetchLoading(false);
+    }
   };
 
   const toggleDraftMonth = (m: number) => {
+    setDraftSource("manual");
+    setDraftSourceLabel(undefined);
     setForecastMonthsDraft((prev) =>
       prev.includes(m)
         ? prev.filter((item) => item !== m)
@@ -364,6 +703,8 @@ export function DividendsView() {
     if (perShare === 0) {
       deleteDividendForecast(editingTarget.symbolKey);
     } else {
+      const finalSource: DividendForecastSource =
+        draftSource === "auto" ? "auto" : "manual";
       upsertDividendForecast({
         symbol: editingTarget.symbolKey,
         annualDividendPerShare: perShare,
@@ -371,6 +712,9 @@ export function DividendsView() {
         paymentMonths:
           forecastMonthsDraft.length > 0 ? forecastMonthsDraft : [6, 12],
         note: forecastNoteDraft.trim() || undefined,
+        source: finalSource,
+        sourceLabel:
+          finalSource === "auto" ? draftSourceLabel : "手動設定",
         updatedAt: new Date().toISOString().slice(0, 10),
       });
     }
@@ -492,8 +836,8 @@ export function DividendsView() {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
           <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
             配当管理
           </h1>
@@ -501,12 +845,37 @@ export function DividendsView() {
             保有銘柄の年間予想配当・月別カレンダーと、配当金・分配金の受取実績を確認できます。
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            id="auto-fetch-dividends-btn"
+            disabled={autoFetching || fetchableStockTargets.length === 0}
+            onClick={() => void runBulkAutoFetch(fetchableStockTargets)}
+            title="日本株・米国株の直近1年配当実績（Yahoo Finance）を一括取得します（手動設定済み銘柄は上書きしません）"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-xs font-semibold text-brand shadow-2xs transition-colors hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className={`h-4 w-4 ${autoFetching ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 16h5v5" />
+            </svg>
+            {autoFetching ? "配当を取得中..." : "配当を自動取得"}
+          </button>
           <button
             type="button"
             id="open-add-dividend"
             onClick={openAddDividendModal}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover sm:text-sm"
           >
             <svg
               viewBox="0 0 24 24"
@@ -523,12 +892,43 @@ export function DividendsView() {
           <Link
             id="dividends-go-import"
             href="/import?kind=SBI_DIVIDENDS"
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3.5 py-2 text-sm font-semibold text-ink-secondary shadow-2xs transition-colors hover:bg-subtle hover:text-ink"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:bg-subtle hover:text-ink sm:text-sm"
           >
             配当CSV取込
           </Link>
         </div>
       </div>
+
+      {/* Auto-Fetch Result Banner */}
+      {autoFetchSummary && (
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            autoFetchSummary.tone === "success"
+              ? "border-emerald-200 bg-gain-bg text-gain"
+              : autoFetchSummary.tone === "error"
+                ? "border-rose-200 bg-loss-bg text-loss"
+                : "border-hairline bg-brand-soft/60 text-ink-secondary"
+          }`}
+        >
+          <div className="space-y-0.5">
+            <div className="font-semibold">{autoFetchSummary.title}</div>
+            {autoFetchSummary.detail && (
+              <div className="text-[11px] opacity-90">
+                {autoFetchSummary.detail}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setAutoFetchSummary(null)}
+            aria-label="通知を閉じる"
+            className="shrink-0 rounded px-1.5 py-0.5 text-xs opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -945,11 +1345,31 @@ export function DividendsView() {
                         </td>
                         <td className="tabular-nums px-3 py-3 text-right">
                           {row.annualPerShare > 0 ? (
-                            <span className="font-semibold text-ink">
-                              {row.holding.currency === "USD"
-                                ? `$${row.annualPerShare.toFixed(2)}`
-                                : `¥${row.annualPerShare.toLocaleString("ja-JP", { maximumFractionDigits: 2 })}`}
-                            </span>
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="font-semibold text-ink">
+                                {row.holding.currency === "USD"
+                                  ? `$${row.annualPerShare.toFixed(2)}`
+                                  : `¥${row.annualPerShare.toLocaleString("ja-JP", { maximumFractionDigits: 2 })}`}
+                              </span>
+                              {row.forecast?.source && (
+                                <span
+                                  title={
+                                    row.forecast.sourceLabel ??
+                                    FORECAST_SOURCE_BADGE[row.forecast.source]
+                                      .label
+                                  }
+                                  className={`inline-flex rounded border px-1 py-0.25 text-[9.5px] font-semibold ${
+                                    FORECAST_SOURCE_BADGE[row.forecast.source]
+                                      .className
+                                  }`}
+                                >
+                                  {
+                                    FORECAST_SOURCE_BADGE[row.forecast.source]
+                                      .label
+                                  }
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-xs text-ink-muted">未設定</span>
                           )}
@@ -1000,8 +1420,13 @@ export function DividendsView() {
                   </tbody>
                 </table>
               </div>
-              <div className="border-t border-hairline bg-subtle/50 px-4 py-2.5 text-[11px] text-ink-muted">
-                ※ 税引後概算は、日本株NISA 0%・日本株特定 20.315%・米国株NISA 10%（米国源泉のみ）・米国株特定 約28.28%（外国税額控除前）で試算しています。
+              <div className="space-y-1 border-t border-hairline bg-subtle/50 px-4 py-2.5 text-[11px] leading-relaxed text-ink-muted">
+                <p>
+                  ※ 自動取得は Yahoo Finance の直近1年間の配当実績（TTM）を集計しています（日本株の支払月は権利落ち月から3ヶ月後で推定）。会社予想配当と異なる場合があるため、必要に応じて「編集」から手動で調整してください。
+                </p>
+                <p>
+                  ※ 手動で保存した銘柄は一括自動取得で上書きされません。税引後概算は、日本株NISA 0%・日本株特定 20.315%・米国株NISA 10%・米国株特定 約28.28%（外国税額控除前）で試算しています。
+                </p>
               </div>
             </div>
           )
@@ -1163,6 +1588,65 @@ export function DividendsView() {
             </div>
 
             <form onSubmit={handleSaveForecast} className="mt-4 space-y-4">
+              {editingTarget.market !== "FUND" && (
+                <div className="rounded-xl border border-hairline bg-subtle/60 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-ink-secondary">
+                      Yahoo Finance（直近1年実績）から入力補助
+                    </span>
+                    <button
+                      type="button"
+                      id="fetch-single-dividend-btn"
+                      disabled={singleFetchLoading}
+                      onClick={() => void handleFetchSingleDividend()}
+                      className="shrink-0 rounded-md border border-brand/30 bg-card px-2.5 py-1 text-[11px] font-semibold text-brand transition-colors hover:bg-brand hover:text-white disabled:opacity-50"
+                    >
+                      {singleFetchLoading ? "取得中..." : "最新実績を取得"}
+                    </button>
+                  </div>
+
+                  {singleFetchResult && (
+                    <div className="mt-2 border-t border-hairline pt-2 text-[11px]">
+                      {singleFetchResult.status === "ok" ? (
+                        <div className="space-y-1 text-gain">
+                          <div className="font-semibold">
+                            直近1年合計:{" "}
+                            {editingTarget.currency === "USD"
+                              ? `$${singleFetchResult.annualDividendPerShare?.toFixed(2)}`
+                              : `¥${singleFetchResult.annualDividendPerShare?.toLocaleString("ja-JP", { maximumFractionDigits: 2 })}`}
+                            （{singleFetchResult.paymentCount}回）を入力欄に反映しました
+                          </div>
+                          {singleFetchResult.recentEvents &&
+                            singleFetchResult.recentEvents.length > 0 && (
+                              <div className="tabular-nums flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-ink-secondary">
+                                {singleFetchResult.recentEvents.map((ev) => (
+                                  <span key={ev.date}>
+                                    {formatDateJP(ev.date)}:{" "}
+                                    {editingTarget.currency === "USD"
+                                      ? `$${ev.amount}`
+                                      : `¥${ev.amount}`}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                        </div>
+                      ) : (
+                        <div
+                          className={
+                            singleFetchResult.status === "error"
+                              ? "text-loss"
+                              : "text-ink-secondary"
+                          }
+                        >
+                          {singleFetchResult.message ??
+                            "配当実績が見つかりませんでした。"}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="forecast-per-share"
@@ -1180,12 +1664,16 @@ export function DividendsView() {
                   min="0"
                   required
                   value={forecastPerShareDraft}
-                  onChange={(e) => setForecastPerShareDraft(e.target.value)}
+                  onChange={(e) => {
+                    setForecastPerShareDraft(e.target.value);
+                    setDraftSource("manual");
+                    setDraftSourceLabel(undefined);
+                  }}
                   placeholder={editingTarget.currency === "USD" ? "6.90" : "90"}
                   className="tabular-nums mt-1.5 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-brand focus:outline-none"
                 />
                 <p className="mt-1 text-[11px] text-ink-muted">
-                  0 を保存すると予想配当設定をクリアします。
+                  0 を保存すると予想配当設定をクリアします。手動で変更して保存すると、以降の一括自動取得では上書きされません。
                 </p>
               </div>
 
@@ -1217,7 +1705,11 @@ export function DividendsView() {
                     <button
                       key={preset.label}
                       type="button"
-                      onClick={() => setForecastMonthsDraft(preset.months)}
+                      onClick={() => {
+                        setForecastMonthsDraft(preset.months);
+                        setDraftSource("manual");
+                        setDraftSourceLabel(undefined);
+                      }}
                       className="rounded-md bg-subtle px-2 py-1 text-[10px] font-medium text-ink-secondary hover:bg-brand-soft hover:text-brand"
                     >
                       {preset.label}
@@ -1237,7 +1729,11 @@ export function DividendsView() {
                   id="forecast-note"
                   type="text"
                   value={forecastNoteDraft}
-                  onChange={(e) => setForecastNoteDraft(e.target.value)}
+                  onChange={(e) => {
+                    setForecastNoteDraft(e.target.value);
+                    setDraftSource("manual");
+                    setDraftSourceLabel(undefined);
+                  }}
                   placeholder="例: 中間45円・期末45円予想"
                   className="mt-1.5 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none"
                 />

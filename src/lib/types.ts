@@ -52,13 +52,37 @@ export interface Trade {
   memo?: string;
 }
 
+export type DividendForecastSource = "manual" | "auto" | "sample";
+
 export interface DividendForecast {
   symbol: string; // Stock code / ticker (or normalized fund name for FUND)
   annualDividendPerShare: number; // Native currency (per share, or per 10,000 units for FUND)
   currency: Currency;
   paymentMonths: number[]; // 1..12, e.g. [6, 12] or [3, 6, 9, 12]
   note?: string;
+  source?: DividendForecastSource;
+  sourceLabel?: string;
   updatedAt: string; // YYYY-MM-DD
+}
+
+export interface AutoDividendEvent {
+  date: string; // YYYY-MM-DD (ex-dividend date)
+  amount: number;
+}
+
+export interface AutoDividendInfoItem {
+  symbol: string;
+  market: Market;
+  status: "ok" | "no_dividend" | "unsupported" | "error";
+  currency?: Currency;
+  annualDividendPerShare?: number;
+  paymentMonths?: number[];
+  exDividendMonths?: number[];
+  paymentCount?: number;
+  latestExDate?: string;
+  sourceLabel?: string;
+  recentEvents?: AutoDividendEvent[];
+  message?: string;
 }
 
 export interface DividendRecord {

@@ -166,6 +166,10 @@ interface PortfolioContextValue extends PortfolioState {
   addDividend: (record: DividendRecord) => void;
   deleteDividend: (id: string) => void;
   upsertDividendForecast: (forecast: DividendForecast) => void;
+  mergeDividendForecasts: (
+    forecasts: DividendForecast[],
+    options?: { overwriteManual?: boolean },
+  ) => { appliedCount: number; skippedManualCount: number };
   deleteDividendForecast: (symbolKey: string) => void;
   clearAllData: () => void;
   resetDemoData: () => void;
@@ -297,6 +301,42 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const mergeDividendForecasts = useCallback(
+    (
+      forecasts: DividendForecast[],
+      options?: { overwriteManual?: boolean },
+    ): { appliedCount: number; skippedManualCount: number } => {
+      const current = readClientState();
+      const nextForecasts = { ...current.dividendForecasts };
+      let appliedCount = 0;
+      let skippedManualCount = 0;
+
+      for (const incoming of forecasts) {
+        const existing = nextForecasts[incoming.symbol];
+        const isManual =
+          existing &&
+          (existing.source === "manual" ||
+            (existing.source === undefined && current.dataMode === "real"));
+        if (isManual && !options?.overwriteManual) {
+          skippedManualCount += 1;
+          continue;
+        }
+        nextForecasts[incoming.symbol] = incoming;
+        appliedCount += 1;
+      }
+
+      if (appliedCount > 0) {
+        writeClientState({
+          ...current,
+          dividendForecasts: nextForecasts,
+        });
+      }
+
+      return { appliedCount, skippedManualCount };
+    },
+    [],
+  );
+
   const deleteDividendForecast = useCallback((symbolKey: string) => {
     const current = readClientState();
     const nextForecasts = { ...current.dividendForecasts };
@@ -334,6 +374,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       addDividend,
       deleteDividend,
       upsertDividendForecast,
+      mergeDividendForecasts,
       deleteDividendForecast,
       clearAllData,
       resetDemoData,
@@ -347,6 +388,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       addDividend,
       deleteDividend,
       upsertDividendForecast,
+      mergeDividendForecasts,
       deleteDividendForecast,
       clearAllData,
       resetDemoData,
