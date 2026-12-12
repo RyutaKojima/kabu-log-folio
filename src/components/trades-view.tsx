@@ -302,10 +302,18 @@ export function TradesView() {
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-xs font-semibold text-brand">
-                            {trade.symbol}
-                          </span>
-                          <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
+                          {trade.market !== "FUND" && (
+                            <span className="font-mono text-xs font-semibold text-brand">
+                              {trade.symbol}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              trade.market === "FUND"
+                                ? "bg-teal-50 text-teal-800"
+                                : "bg-subtle text-ink-secondary"
+                            }`}
+                          >
                             {MARKET_LABELS[trade.market]}
                           </span>
                           <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
@@ -316,10 +324,10 @@ export function TradesView() {
                           {trade.name}
                         </div>
                       </td>
-                      <td className="tabular-nums px-4 py-3.5 text-right font-medium text-ink">
-                        {formatQuantity(trade.quantity)}
+                      <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-medium text-ink">
+                        {formatQuantity(trade.quantity, trade.market)}
                       </td>
-                      <td className="tabular-nums px-4 py-3.5 text-right text-ink-secondary">
+                      <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right text-ink-secondary">
                         <div>{formatCurrency(trade.price, trade.currency)}</div>
                         {trade.fxRate && (
                           <div className="text-[11px] text-ink-muted">
@@ -327,10 +335,10 @@ export function TradesView() {
                           </div>
                         )}
                       </td>
-                      <td className="tabular-nums px-4 py-3.5 text-right font-semibold text-ink">
+                      <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-semibold text-ink">
                         {formatJpy(trade.settlementAmountJpy)}
                       </td>
-                      <td className="tabular-nums px-4 py-3.5 text-right">
+                      <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right">
                         {typeof trade.realizedPnlJpy === "number" ? (
                           <span
                             className={`font-semibold ${
@@ -379,16 +387,24 @@ export function TradesView() {
                       {ACCOUNT_LABELS[trade.accountType]}
                     </span>
                   </div>
-                  <span className="text-[11px] text-ink-muted">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      trade.market === "FUND"
+                        ? "bg-teal-50 text-teal-800"
+                        : "text-ink-muted"
+                    }`}
+                  >
                     {MARKET_LABELS[trade.market]}
                   </span>
                 </div>
 
                 <div className="mt-2 flex items-baseline justify-between gap-3">
                   <div className="min-w-0">
-                    <span className="mr-1.5 font-mono text-xs font-semibold text-brand">
-                      {trade.symbol}
-                    </span>
+                    {trade.market !== "FUND" && (
+                      <span className="mr-1.5 font-mono text-xs font-semibold text-brand">
+                        {trade.symbol}
+                      </span>
+                    )}
                     <span className="text-sm font-semibold text-ink">
                       {trade.name}
                     </span>
@@ -400,7 +416,7 @@ export function TradesView() {
 
                 <div className="tabular-nums mt-2 flex items-center justify-between border-t border-hairline pt-2 text-xs text-ink-secondary">
                   <span>
-                    {formatQuantity(trade.quantity)} ×{" "}
+                    {formatQuantity(trade.quantity, trade.market)} ×{" "}
                     {formatCurrency(trade.price, trade.currency)}
                     {trade.fxRate ? ` (@¥${trade.fxRate.toFixed(1)})` : ""}
                   </span>
@@ -435,7 +451,7 @@ export function TradesView() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`rounded px-2 py-0.5 text-xs font-semibold ${
                       selectedTrade.side === "BUY"
@@ -445,8 +461,19 @@ export function TradesView() {
                   >
                     {SIDE_LABELS[selectedTrade.side]}
                   </span>
-                  <span className="font-mono text-xs font-bold text-brand">
-                    {selectedTrade.symbol}
+                  {selectedTrade.market !== "FUND" && (
+                    <span className="font-mono text-xs font-bold text-brand">
+                      {selectedTrade.symbol}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                      selectedTrade.market === "FUND"
+                        ? "bg-teal-50 text-teal-800"
+                        : "bg-subtle text-ink-secondary"
+                    }`}
+                  >
+                    {MARKET_LABELS[selectedTrade.market]}
                   </span>
                   <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                     {ACCOUNT_LABELS[selectedTrade.accountType]}
@@ -496,9 +523,14 @@ export function TradesView() {
                 </dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-ink-muted">数量 × 約定単価</dt>
+                <dt className="text-ink-muted">
+                  {selectedTrade.market === "FUND"
+                    ? "約定口数 × 基準価額（1万口）"
+                    : "数量 × 約定単価"}
+                </dt>
                 <dd className="font-medium text-ink">
-                  {formatQuantity(selectedTrade.quantity)} ×{" "}
+                  {formatQuantity(selectedTrade.quantity, selectedTrade.market)}{" "}
+                  ×{" "}
                   {formatCurrency(selectedTrade.price, selectedTrade.currency)}
                 </dd>
               </div>

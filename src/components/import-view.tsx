@@ -984,13 +984,21 @@ export function ImportView() {
                               </span>
                             </td>
                             <td className="px-3 py-2.5">
-                              <span className="font-mono font-semibold text-brand">
-                                {row.data.symbol}
-                              </span>{" "}
+                              {row.data.market !== "FUND" && (
+                                <span className="mr-1.5 font-mono font-semibold text-brand">
+                                  {row.data.symbol}
+                                </span>
+                              )}
                               <span className="font-medium text-ink">
                                 {row.data.name}
                               </span>
-                              <span className="ml-1.5 inline-flex whitespace-nowrap rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                              <span
+                                className={`ml-1.5 inline-flex whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
+                                  row.data.market === "FUND"
+                                    ? "bg-teal-50 text-teal-800"
+                                    : "bg-subtle text-ink-secondary"
+                                }`}
+                              >
                                 {MARKET_LABELS[row.data.market]} /{" "}
                                 {ACCOUNT_LABELS[row.data.accountType]}
                               </span>
