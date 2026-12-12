@@ -7,9 +7,11 @@ import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
   SIDE_LABELS,
+  TRADE_TAG_PRESETS,
   formatCurrency,
+  formatCurrencyMasked,
   formatDateJP,
-  formatJpy,
+  formatJpyMasked,
   formatQuantity,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
@@ -28,6 +30,81 @@ interface MonthlyTradeGroup {
   realizedPnlJpy: number;
 }
 
+interface TradeFormState {
+  editingId: string | null;
+  tradeDate: string;
+  settlementDate: string;
+  side: TradeSide;
+  market: Market;
+  accountType: AccountType;
+  symbol: string;
+  name: string;
+  quantity: string;
+  price: string;
+  fee: string;
+  tax: string;
+  fxRate: string;
+  settlementAmountJpy: string;
+  settlementManual: boolean;
+  realizedPnlJpy: string;
+  memo: string;
+  tags: string[];
+  customTagInput: string;
+}
+
+function buildEmptyTradeForm(usdJpyRate: number): TradeFormState {
+  return {
+    editingId: null,
+    tradeDate: new Date().toISOString().slice(0, 10),
+    settlementDate: "",
+    side: "BUY",
+    market: "JP",
+    accountType: "NISA_GROWTH",
+    symbol: "",
+    name: "",
+    quantity: "",
+    price: "",
+    fee: "0",
+    tax: "0",
+    fxRate: usdJpyRate.toFixed(2),
+    settlementAmountJpy: "",
+    settlementManual: false,
+    realizedPnlJpy: "",
+    memo: "",
+    tags: [],
+    customTagInput: "",
+  };
+}
+
+function computeEstimatedSettlementJpy(
+  form: Pick<
+    TradeFormState,
+    "market" | "side" | "quantity" | "price" | "fee" | "tax" | "fxRate"
+  >,
+  fallbackUsdJpy: number,
+): number {
+  const qty = Number(form.quantity);
+  const price = Number(form.price);
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+    return 0;
+  }
+  const fee = Number(form.fee) || 0;
+  const tax = Number(form.tax) || 0;
+  const unitDivisor = form.market === "FUND" ? 10000 : 1;
+  const grossNative = (qty * price) / unitDivisor;
+  const netNative =
+    form.side === "BUY"
+      ? grossNative + fee + tax
+      : Math.max(0, grossNative - fee - tax);
+  const fx =
+    form.market === "US"
+      ? Number(form.fxRate) > 0
+        ? Number(form.fxRate)
+        : fallbackUsdJpy
+      : 1;
+  return Math.round(netNative * fx);
+}
+
 function formatMonthLabel(monthKey: string): string {
   const [y, m] = monthKey.split("-");
   if (!y || !m) return monthKey;
@@ -38,13 +115,22 @@ export function TradesView() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") ?? "";
 
-  const { trades } = usePortfolio();
+  const {
+    holdings,
+    trades,
+    usdJpyRate,
+    privacyMode,
+    addTrade,
+    updateTrade,
+    deleteTrade,
+  } = usePortfolio();
 
   const [sideFilter, setSideFilter] = useState<"ALL" | TradeSide>("ALL");
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
   const [accountFilter, setAccountFilter] = useState<"ALL" | AccountType>(
     "ALL",
   );
+  const [tagFilter, setTagFilter] = useState<string>("ALL");
   const [yearFilter, setYearFilter] = useState<string>("ALL");
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
@@ -52,10 +138,42 @@ export function TradesView() {
   const [pageSize, setPageSize] = useState<PageSizeOption>(30);
   const [page, setPage] = useState<number>(1);
   const [query, setQuery] = useState(initialQuery);
-  const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null);
+  const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
 
-  const closeDetail = useCallback(() => setSelectedTrade(null), []);
-  useBodyScrollLock(selectedTrade !== null, closeDetail);
+  // Inline memo/tag editor inside Trade Detail Modal
+  const [editingMemoTradeId, setEditingMemoTradeId] = useState<string | null>(
+    null,
+  );
+  const [memoDraft, setMemoDraft] = useState("");
+  const [tagsDraft, setTagsDraft] = useState<string[]>([]);
+  const [inlineCustomTag, setInlineCustomTag] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Manual Trade Create/Edit Modal
+  const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [tradeForm, setTradeForm] = useState<TradeFormState>(() =>
+    buildEmptyTradeForm(usdJpyRate),
+  );
+  const [tradeFormError, setTradeFormError] = useState<string | null>(null);
+
+  const closeDetail = useCallback(() => {
+    setSelectedTradeId(null);
+    setEditingMemoTradeId(null);
+    setConfirmDeleteId(null);
+  }, []);
+
+  const closeTradeModal = useCallback(() => {
+    setTradeModalOpen(false);
+    setTradeFormError(null);
+  }, []);
+
+  useBodyScrollLock(selectedTradeId !== null && !tradeModalOpen, closeDetail);
+  useBodyScrollLock(tradeModalOpen, closeTradeModal);
+
+  const selectedTrade = useMemo(
+    () => trades.find((t) => t.id === selectedTradeId) ?? null,
+    [trades, selectedTradeId],
+  );
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
@@ -66,9 +184,24 @@ export function TradesView() {
     return Array.from(years).sort((a, b) => b.localeCompare(a));
   }, [trades]);
 
+  const availableTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of trades) {
+      for (const tag of t.tags ?? []) {
+        if (tag.trim()) set.add(tag.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "ja"));
+  }, [trades]);
+
   const effectiveYear =
     yearFilter === "ALL" || availableYears.includes(yearFilter)
       ? yearFilter
+      : "ALL";
+
+  const effectiveTag =
+    tagFilter === "ALL" || availableTags.includes(tagFilter)
+      ? tagFilter
       : "ALL";
 
   const filteredTrades = useMemo(() => {
@@ -80,6 +213,9 @@ export function TradesView() {
         if (accountFilter !== "ALL" && t.accountType !== accountFilter) {
           return false;
         }
+        if (effectiveTag !== "ALL" && !(t.tags ?? []).includes(effectiveTag)) {
+          return false;
+        }
         if (effectiveYear !== "ALL" && !t.tradeDate.startsWith(effectiveYear)) {
           return false;
         }
@@ -88,7 +224,7 @@ export function TradesView() {
         if (dateTo && day > dateTo) return false;
         if (q) {
           const hay =
-            `${t.symbol} ${t.name} ${t.memo ?? ""} ${t.source}`.toLowerCase();
+            `${t.symbol} ${t.name} ${t.memo ?? ""} ${(t.tags ?? []).join(" ")} ${t.source}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -99,6 +235,7 @@ export function TradesView() {
     sideFilter,
     marketFilter,
     accountFilter,
+    effectiveTag,
     effectiveYear,
     dateFrom,
     dateTo,
@@ -179,6 +316,7 @@ export function TradesView() {
     sideFilter !== "ALL" ||
     marketFilter !== "ALL" ||
     accountFilter !== "ALL" ||
+    effectiveTag !== "ALL" ||
     effectiveYear !== "ALL" ||
     dateFrom !== "" ||
     dateTo !== "" ||
@@ -188,6 +326,7 @@ export function TradesView() {
     setSideFilter("ALL");
     setMarketFilter("ALL");
     setAccountFilter("ALL");
+    setTagFilter("ALL");
     setYearFilter("ALL");
     setDateFrom("");
     setDateTo("");
@@ -195,10 +334,221 @@ export function TradesView() {
     setPage(1);
   };
 
+  // Manual Trade Create/Edit Handlers
+  const openCreateTradeModal = () => {
+    setTradeForm(buildEmptyTradeForm(usdJpyRate));
+    setTradeFormError(null);
+    setTradeModalOpen(true);
+  };
+
+  const openEditTradeModal = (trade: Trade) => {
+    setTradeForm({
+      editingId: trade.id,
+      tradeDate: trade.tradeDate.slice(0, 10),
+      settlementDate: trade.settlementDate?.slice(0, 10) ?? "",
+      side: trade.side,
+      market: trade.market,
+      accountType: trade.accountType,
+      symbol: trade.symbol,
+      name: trade.name,
+      quantity: String(trade.quantity),
+      price: String(trade.price),
+      fee: String(trade.fee),
+      tax: String(trade.tax),
+      fxRate: trade.fxRate ? String(trade.fxRate) : usdJpyRate.toFixed(2),
+      settlementAmountJpy: String(trade.settlementAmountJpy),
+      settlementManual: true,
+      realizedPnlJpy:
+        typeof trade.realizedPnlJpy === "number"
+          ? String(trade.realizedPnlJpy)
+          : "",
+      memo: trade.memo ?? "",
+      tags: trade.tags ? [...trade.tags] : [],
+      customTagInput: "",
+    });
+    setTradeFormError(null);
+    setTradeModalOpen(true);
+  };
+
+  const handlePrefillTradeFromHolding = (holdingId: string) => {
+    const h = holdings.find((item) => item.id === holdingId);
+    if (!h) return;
+    setTradeForm((prev) => ({
+      ...prev,
+      market: h.market,
+      accountType: h.accountType,
+      symbol: h.symbol,
+      name: h.name,
+      price: String(h.currentPrice),
+      fxRate: h.currency === "USD" ? usdJpyRate.toFixed(2) : prev.fxRate,
+      settlementManual: false,
+    }));
+  };
+
+  const toggleFormTag = (tag: string) => {
+    setTradeForm((prev) => ({
+      ...prev,
+      tags: prev.tags.includes(tag)
+        ? prev.tags.filter((t) => t !== tag)
+        : [...prev.tags, tag],
+    }));
+  };
+
+  const addCustomFormTag = () => {
+    const cleaned = tradeForm.customTagInput.trim().replace(/^#/, "");
+    if (!cleaned) return;
+    setTradeForm((prev) => ({
+      ...prev,
+      tags: prev.tags.includes(cleaned) ? prev.tags : [...prev.tags, cleaned],
+      customTagInput: "",
+    }));
+  };
+
+  const handleSaveTradeForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = tradeForm.name.trim();
+    const symbol = tradeForm.symbol.trim().toUpperCase();
+    const qty = Number(tradeForm.quantity);
+    const price = Number(tradeForm.price);
+    const fee = Number(tradeForm.fee) || 0;
+    const tax = Number(tradeForm.tax) || 0;
+    const fxRateNum =
+      tradeForm.market === "US"
+        ? Number(tradeForm.fxRate) > 0
+          ? Number(tradeForm.fxRate)
+          : usdJpyRate
+        : undefined;
+
+    if (!tradeForm.tradeDate) {
+      setTradeFormError("約定日を入力してください。");
+      return;
+    }
+    if (!name) {
+      setTradeFormError("銘柄名 / ファンド名を入力してください。");
+      return;
+    }
+    if (tradeForm.market !== "FUND" && !symbol) {
+      setTradeFormError(
+        "日本株・米国株は証券コードまたはティッカーを入力してください。",
+      );
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setTradeFormError("数量は 0 より大きい数値を入力してください。");
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      setTradeFormError("約定単価は 0 以上の数値を入力してください。");
+      return;
+    }
+
+    const estimatedSettlement = computeEstimatedSettlementJpy(
+      tradeForm,
+      usdJpyRate,
+    );
+    const settlementAmountJpy =
+      tradeForm.settlementManual && tradeForm.settlementAmountJpy.trim() !== ""
+        ? Number(tradeForm.settlementAmountJpy)
+        : estimatedSettlement;
+
+    if (!Number.isFinite(settlementAmountJpy) || settlementAmountJpy < 0) {
+      setTradeFormError("受渡金額（円換算）を正しく入力してください。");
+      return;
+    }
+
+    const realizedPnlNum =
+      tradeForm.side === "SELL" && tradeForm.realizedPnlJpy.trim() !== ""
+        ? Number(tradeForm.realizedPnlJpy)
+        : undefined;
+    if (realizedPnlNum !== undefined && !Number.isFinite(realizedPnlNum)) {
+      setTradeFormError("実現損益は数値で入力してください。");
+      return;
+    }
+
+    const existing = tradeForm.editingId
+      ? trades.find((t) => t.id === tradeForm.editingId)
+      : undefined;
+
+    const nextTrade: Trade = {
+      id:
+        tradeForm.editingId ??
+        `manual-t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      tradeDate: tradeForm.tradeDate,
+      settlementDate: tradeForm.settlementDate || undefined,
+      symbol: tradeForm.market === "FUND" ? symbol : symbol,
+      name,
+      market: tradeForm.market,
+      currency: tradeForm.market === "US" ? "USD" : "JPY",
+      accountType: tradeForm.accountType,
+      side: tradeForm.side,
+      quantity: qty,
+      price,
+      fee: Math.max(0, fee),
+      tax: Math.max(0, tax),
+      fxRate: fxRateNum,
+      settlementAmountJpy: Math.round(settlementAmountJpy),
+      realizedPnlJpy:
+        realizedPnlNum !== undefined ? Math.round(realizedPnlNum) : undefined,
+      source: existing?.source ?? "手動登録",
+      memo: tradeForm.memo.trim() || undefined,
+      tags: tradeForm.tags.length > 0 ? tradeForm.tags : undefined,
+    };
+
+    if (tradeForm.editingId) {
+      updateTrade(nextTrade);
+    } else {
+      addTrade(nextTrade);
+    }
+    setTradeModalOpen(false);
+    setTradeFormError(null);
+  };
+
+  // Inline Memo & Tag Editor inside Trade Detail Modal
+  const openInlineMemoEditor = (trade: Trade) => {
+    setMemoDraft(trade.memo ?? "");
+    setTagsDraft(trade.tags ? [...trade.tags] : []);
+    setInlineCustomTag("");
+    setEditingMemoTradeId(trade.id);
+  };
+
+  const toggleInlineTag = (tag: string) => {
+    setTagsDraft((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+    );
+  };
+
+  const addInlineCustomTag = () => {
+    const cleaned = inlineCustomTag.trim().replace(/^#/, "");
+    if (!cleaned) return;
+    setTagsDraft((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    setInlineCustomTag("");
+  };
+
+  const handleSaveInlineMemo = (trade: Trade) => {
+    updateTrade({
+      ...trade,
+      memo: memoDraft.trim() || undefined,
+      tags: tagsDraft.length > 0 ? tagsDraft : undefined,
+    });
+    setEditingMemoTradeId(null);
+  };
+
+  const handleDeleteTrade = (tradeId: string) => {
+    deleteTrade(tradeId);
+    setConfirmDeleteId(null);
+    if (selectedTradeId === tradeId) {
+      setSelectedTradeId(null);
+    }
+  };
+
   const renderDesktopRow = (trade: Trade) => (
     <tr
       key={trade.id}
-      onClick={() => setSelectedTrade(trade)}
+      onClick={() => {
+        setSelectedTradeId(trade.id);
+        setEditingMemoTradeId(null);
+        setConfirmDeleteId(null);
+      }}
       className="cursor-pointer transition-colors hover:bg-brand-soft/45"
     >
       <td className="tabular-nums px-4 py-3.5 text-ink-secondary">
@@ -216,7 +566,7 @@ export function TradesView() {
         </span>
       </td>
       <td className="px-4 py-3.5">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {trade.market !== "FUND" && (
             <span className="font-mono text-xs font-semibold text-brand">
               {trade.symbol}
@@ -234,8 +584,22 @@ export function TradesView() {
           <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
             {ACCOUNT_LABELS[trade.accountType]}
           </span>
+          {trade.tags &&
+            trade.tags.map((tag) => (
+              <span
+                key={tag}
+                className="rounded-full border border-hairline bg-subtle/70 px-2 py-0.5 text-[10px] font-medium text-ink-secondary"
+              >
+                #{tag}
+              </span>
+            ))}
         </div>
         <div className="mt-0.5 font-medium text-ink">{trade.name}</div>
+        {trade.memo && (
+          <div className="mt-0.5 max-w-sm truncate text-[11px] text-ink-muted">
+            {trade.memo}
+          </div>
+        )}
       </td>
       <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-medium text-ink">
         {formatQuantity(trade.quantity, trade.market)}
@@ -249,7 +613,7 @@ export function TradesView() {
         )}
       </td>
       <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-semibold text-ink">
-        {formatJpy(trade.settlementAmountJpy)}
+        {formatJpyMasked(trade.settlementAmountJpy, privacyMode)}
       </td>
       <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right">
         {typeof trade.realizedPnlJpy === "number" ? (
@@ -258,7 +622,7 @@ export function TradesView() {
               trade.realizedPnlJpy >= 0 ? "text-gain" : "text-loss"
             }`}
           >
-            {formatJpy(trade.realizedPnlJpy, true)}
+            {formatJpyMasked(trade.realizedPnlJpy, privacyMode, true)}
           </span>
         ) : (
           <span className="text-ink-muted">—</span>
@@ -271,7 +635,11 @@ export function TradesView() {
     <button
       key={trade.id}
       type="button"
-      onClick={() => setSelectedTrade(trade)}
+      onClick={() => {
+        setSelectedTradeId(trade.id);
+        setEditingMemoTradeId(null);
+        setConfirmDeleteId(null);
+      }}
       className="block w-full rounded-xl border border-hairline bg-card p-4 text-left shadow-2xs transition-colors active:bg-subtle/60"
     >
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -313,9 +681,27 @@ export function TradesView() {
           <span className="text-sm font-semibold text-ink">{trade.name}</span>
         </div>
         <div className="tabular-nums shrink-0 text-sm font-bold text-ink">
-          {formatJpy(trade.settlementAmountJpy)}
+          {formatJpyMasked(trade.settlementAmountJpy, privacyMode)}
         </div>
       </div>
+
+      {((trade.tags && trade.tags.length > 0) || trade.memo) && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {trade.tags?.map((tag) => (
+            <span
+              key={tag}
+              className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand"
+            >
+              #{tag}
+            </span>
+          ))}
+          {trade.memo && (
+            <span className="line-clamp-1 text-[11px] text-ink-muted">
+              {trade.memo}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="tabular-nums mt-2 flex items-center justify-between border-t border-hairline pt-2 text-xs text-ink-secondary">
         <span>
@@ -329,11 +715,16 @@ export function TradesView() {
               trade.realizedPnlJpy >= 0 ? "text-gain" : "text-loss"
             }`}
           >
-            損益 {formatJpy(trade.realizedPnlJpy, true)}
+            損益 {formatJpyMasked(trade.realizedPnlJpy, privacyMode, true)}
           </span>
         )}
       </div>
     </button>
+  );
+
+  const estimatedFormSettlement = computeEstimatedSettlementJpy(
+    tradeForm,
+    usdJpyRate,
   );
 
   return (
@@ -345,30 +736,53 @@ export function TradesView() {
             売買記録
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            約定履歴の確認・年別や期間指定での絞り込み・受渡金額や実現損益の内訳を確認できます。
+            約定履歴の確認・戦略タグや売買メモの記録・年別や期間指定での絞り込みができます。
           </p>
         </div>
-        <Link
-          id="trades-go-import"
-          href="/import?kind=SBI_TRADES"
-          className="inline-flex items-center justify-center gap-2 self-start rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover sm:self-auto"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="h-4 w-4"
-            aria-hidden="true"
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            id="trades-add-manual"
+            onClick={openCreateTradeModal}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink shadow-2xs transition-colors hover:bg-subtle sm:text-sm"
           >
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="17 8 12 3 7 8" />
-            <line x1="12" y1="3" x2="12" y2="15" />
-          </svg>
-          約定履歴CSVを取り込む
-        </Link>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            売買を手動登録
+          </button>
+          <Link
+            id="trades-go-import"
+            href="/import?kind=SBI_TRADES"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover sm:text-sm"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            CSV取込
+          </Link>
+        </div>
       </div>
 
       {/* Summary Strip */}
@@ -391,7 +805,7 @@ export function TradesView() {
             買付合計（円換算）
           </div>
           <div className="tabular-nums mt-1.5 text-xl font-bold text-ink">
-            {formatJpy(summary.buyTotalJpy)}
+            {formatJpyMasked(summary.buyTotalJpy, privacyMode)}
           </div>
           <div className="mt-1 text-xs text-ink-muted">受渡金額ベース</div>
         </div>
@@ -401,7 +815,7 @@ export function TradesView() {
             売却合計（円換算）
           </div>
           <div className="tabular-nums mt-1.5 text-xl font-bold text-ink">
-            {formatJpy(summary.sellTotalJpy)}
+            {formatJpyMasked(summary.sellTotalJpy, privacyMode)}
           </div>
           <div className="mt-1 text-xs text-ink-muted">受渡金額ベース</div>
         </div>
@@ -419,7 +833,7 @@ export function TradesView() {
                   : "text-ink"
             }`}
           >
-            {formatJpy(summary.realizedPnlJpy, true)}
+            {formatJpyMasked(summary.realizedPnlJpy, privacyMode, true)}
           </div>
           <div className="mt-1 text-xs text-ink-muted">記録済み損益の合計</div>
         </div>
@@ -508,6 +922,26 @@ export function TradesView() {
               <option value="NISA_LEGACY">旧NISA・旧つみたてNISA</option>
               <option value="GENERAL">一般口座</option>
             </select>
+
+            {availableTags.length > 0 && (
+              <select
+                id="trades-filter-tag"
+                aria-label="戦略タグフィルタ"
+                value={effectiveTag}
+                onChange={(e) => {
+                  setTagFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none"
+              >
+                <option value="ALL">すべてのタグ</option>
+                {availableTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    #{tag}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="relative w-full lg:w-64">
@@ -519,7 +953,7 @@ export function TradesView() {
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="銘柄コード・名前・メモ検索..."
+              placeholder="コード・銘柄名・メモ・タグ検索..."
               className="w-full rounded-lg border border-hairline bg-canvas/60 py-1.5 pr-3 pl-8 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:bg-card focus:outline-none"
             />
             <svg
@@ -633,8 +1067,17 @@ export function TradesView() {
             条件に一致する売買記録がありません。
           </p>
           <p className="mt-1 text-xs text-ink-muted">
-            検索条件や期間指定をクリアするか、CSVインポート画面から約定履歴を取り込んでください。
+            検索条件や期間指定をクリアするか、手動登録・CSVインポートで約定履歴を追加してください。
           </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateTradeModal}
+              className="rounded-lg border border-hairline bg-card px-4 py-2 text-xs font-semibold text-ink hover:bg-subtle"
+            >
+              ＋ 売買を手動登録
+            </button>
+          </div>
         </div>
       ) : displayMode === "monthly" ? (
         <div className="space-y-4">
@@ -653,12 +1096,18 @@ export function TradesView() {
                 <div className="tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-secondary">
                   {group.buyTotalJpy > 0 && (
                     <span>
-                      買付 <strong className="text-ink">{formatJpy(group.buyTotalJpy)}</strong>
+                      買付{" "}
+                      <strong className="text-ink">
+                        {formatJpyMasked(group.buyTotalJpy, privacyMode)}
+                      </strong>
                     </span>
                   )}
                   {group.sellTotalJpy > 0 && (
                     <span>
-                      売却 <strong className="text-ink">{formatJpy(group.sellTotalJpy)}</strong>
+                      売却{" "}
+                      <strong className="text-ink">
+                        {formatJpyMasked(group.sellTotalJpy, privacyMode)}
+                      </strong>
                     </span>
                   )}
                   {group.realizedPnlJpy !== 0 && (
@@ -669,7 +1118,11 @@ export function TradesView() {
                           group.realizedPnlJpy >= 0 ? "text-gain" : "text-loss"
                         }
                       >
-                        {formatJpy(group.realizedPnlJpy, true)}
+                        {formatJpyMasked(
+                          group.realizedPnlJpy,
+                          privacyMode,
+                          true,
+                        )}
                       </strong>
                     </span>
                   )}
@@ -702,7 +1155,7 @@ export function TradesView() {
                   <tr className="border-b border-hairline bg-subtle/60 text-xs font-semibold text-ink-secondary">
                     <th className="px-4 py-3">約定日</th>
                     <th className="px-4 py-3">区分</th>
-                    <th className="px-4 py-3">銘柄</th>
+                    <th className="px-4 py-3">銘柄 / タグ・メモ</th>
                     <th className="px-4 py-3 text-right">数量</th>
                     <th className="px-4 py-3 text-right">約定単価</th>
                     <th className="px-4 py-3 text-right">受渡金額（円換算）</th>
@@ -761,14 +1214,15 @@ export function TradesView() {
       {/* Trade Detail Modal */}
       {selectedTrade && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="trade-detail-title"
           onClick={closeDetail}
         >
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="relative z-10 isolate max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-lg sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -808,25 +1262,60 @@ export function TradesView() {
                   {selectedTrade.name}
                 </h2>
               </div>
-              <button
-                type="button"
-                id="close-trade-detail"
-                onClick={() => setSelectedTrade(null)}
-                aria-label="閉じる"
-                className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  className="h-5 w-5"
-                  aria-hidden="true"
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openEditTradeModal(selectedTrade)}
+                  className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
                 >
-                  <path d="M18 6 6 18" />
-                  <path d="m6 6 12 12" />
-                </svg>
-              </button>
+                  編集
+                </button>
+                {confirmDeleteId === selectedTrade.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTrade(selectedTrade.id)}
+                      className="rounded-lg bg-loss px-2.5 py-1.5 text-xs font-semibold text-white"
+                    >
+                      削除確定
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="rounded-lg px-2 py-1.5 text-xs text-ink-muted hover:bg-subtle"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(selectedTrade.id)}
+                    className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-loss hover:bg-loss-bg"
+                  >
+                    削除
+                  </button>
+                )}
+                <button
+                  type="button"
+                  id="close-trade-detail"
+                  onClick={closeDetail}
+                  aria-label="閉じる"
+                  className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    className="h-5 w-5"
+                    aria-hidden="true"
+                  >
+                    <path d="M18 6 6 18" />
+                    <path d="m6 6 12 12" />
+                  </svg>
+                </button>
+              </div>
             </div>
 
             <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
@@ -867,14 +1356,26 @@ export function TradesView() {
               <div className="flex justify-between py-2.5">
                 <dt className="text-ink-muted">手数料 / 税額</dt>
                 <dd className="font-medium text-ink-secondary">
-                  {formatCurrency(selectedTrade.fee, selectedTrade.currency)} /{" "}
-                  {formatCurrency(selectedTrade.tax, selectedTrade.currency)}
+                  {formatCurrencyMasked(
+                    selectedTrade.fee,
+                    selectedTrade.currency,
+                    privacyMode,
+                  )}{" "}
+                  /{" "}
+                  {formatCurrencyMasked(
+                    selectedTrade.tax,
+                    selectedTrade.currency,
+                    privacyMode,
+                  )}
                 </dd>
               </div>
               <div className="flex justify-between py-2.5">
                 <dt className="text-ink-muted">受渡金額（円換算）</dt>
                 <dd className="font-bold text-ink">
-                  {formatJpy(selectedTrade.settlementAmountJpy)}
+                  {formatJpyMasked(
+                    selectedTrade.settlementAmountJpy,
+                    privacyMode,
+                  )}
                 </dd>
               </div>
               {typeof selectedTrade.realizedPnlJpy === "number" && (
@@ -887,7 +1388,11 @@ export function TradesView() {
                         : "text-loss"
                     }`}
                   >
-                    {formatJpy(selectedTrade.realizedPnlJpy, true)}
+                    {formatJpyMasked(
+                      selectedTrade.realizedPnlJpy,
+                      privacyMode,
+                      true,
+                    )}
                   </dd>
                 </div>
               )}
@@ -899,14 +1404,578 @@ export function TradesView() {
               </div>
             </dl>
 
-            {selectedTrade.memo && (
-              <div className="mt-4 rounded-xl bg-subtle/70 p-3.5 text-xs">
-                <div className="font-semibold text-ink-secondary">メモ</div>
-                <p className="mt-1 leading-relaxed text-ink">
-                  {selectedTrade.memo}
-                </p>
+            {/* Inline Memo & Strategy Tags Section */}
+            <div className="mt-4 rounded-xl border border-hairline bg-subtle/60 p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-ink-secondary">
+                  売買メモ・戦略タグ
+                </div>
+                {editingMemoTradeId !== selectedTrade.id && (
+                  <button
+                    type="button"
+                    onClick={() => openInlineMemoEditor(selectedTrade)}
+                    className="text-[11px] font-semibold text-brand hover:underline"
+                  >
+                    {selectedTrade.memo ||
+                    (selectedTrade.tags && selectedTrade.tags.length > 0)
+                      ? "メモ・タグを編集"
+                      : "メモ・タグを追加"}
+                  </button>
+                )}
               </div>
-            )}
+
+              {editingMemoTradeId === selectedTrade.id ? (
+                <div className="mt-2.5 space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {TRADE_TAG_PRESETS.map((tag) => {
+                      const active = tagsDraft.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleInlineTag(tag)}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            active
+                              ? "bg-brand text-white"
+                              : "border border-hairline bg-card text-ink-secondary hover:bg-subtle"
+                          }`}
+                        >
+                          #{tag}
+                        </button>
+                      );
+                    })}
+                    {tagsDraft
+                      .filter((t) => !TRADE_TAG_PRESETS.includes(t))
+                      .map((custom) => (
+                        <button
+                          key={custom}
+                          type="button"
+                          onClick={() => toggleInlineTag(custom)}
+                          className="rounded-full bg-brand px-2.5 py-1 text-[11px] font-medium text-white"
+                        >
+                          #{custom} ×
+                        </button>
+                      ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={inlineCustomTag}
+                      onChange={(e) => setInlineCustomTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addInlineCustomTag();
+                        }
+                      }}
+                      placeholder="カスタムタグを追加..."
+                      className="min-w-0 flex-1 rounded-lg border border-hairline bg-card px-2.5 py-1 text-xs text-ink focus:border-brand focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={addInlineCustomTag}
+                      className="rounded-lg border border-hairline bg-card px-2.5 py-1 text-xs font-semibold text-ink-secondary hover:bg-subtle"
+                    >
+                      追加
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={memoDraft}
+                    onChange={(e) => setMemoDraft(e.target.value)}
+                    placeholder="例: 決算後の押し目で買い増し。利回り4.2%水準。"
+                    className="w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingMemoTradeId(null)}
+                      className="rounded-lg px-3 py-1.5 text-xs font-medium text-ink-muted hover:bg-card"
+                    >
+                      キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveInlineMemo(selectedTrade)}
+                      className="rounded-lg bg-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
+                    >
+                      保存する
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  {selectedTrade.tags && selectedTrade.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedTrade.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full bg-brand-soft px-2.5 py-0.5 text-[11px] font-medium text-brand"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {selectedTrade.memo ? (
+                    <p className="whitespace-pre-wrap leading-relaxed text-ink">
+                      {selectedTrade.memo}
+                    </p>
+                  ) : (
+                    (!selectedTrade.tags ||
+                      selectedTrade.tags.length === 0) && (
+                      <p className="text-[11px] text-ink-muted">
+                        売買理由や戦略タグを記録しておくと、あとから振り返りやすくなります。
+                      </p>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Trade Create / Edit Modal */}
+      {tradeModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center overscroll-contain sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="trade-form-title"
+          onClick={closeTradeModal}
+        >
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
+          <div
+            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-lg sm:rounded-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="trade-form-title" className="text-base font-bold text-ink">
+                {tradeForm.editingId ? "売買記録を編集" : "売買記録を手動登録"}
+              </h2>
+              <button
+                type="button"
+                onClick={closeTradeModal}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-ink-muted hover:bg-subtle hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveTradeForm}
+              className="mt-4 space-y-3.5 text-xs"
+            >
+              {!tradeForm.editingId && holdings.length > 0 && (
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    保有銘柄から入力補助（任意）
+                  </label>
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handlePrefillTradeFromHolding(e.target.value);
+                      }
+                    }}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="">保有銘柄を選択して自動入力...</option>
+                    {holdings.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.market !== "FUND" ? `${h.symbol} ` : ""}
+                        {h.name}（{ACCOUNT_LABELS[h.accountType]}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    約定日 *
+                  </label>
+                  <input
+                    type="date"
+                    value={tradeForm.tradeDate}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        tradeDate: e.target.value,
+                      }))
+                    }
+                    required
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    売買区分
+                  </label>
+                  <div className="mt-1 grid grid-cols-2 gap-1 rounded-lg bg-subtle p-1">
+                    {(["BUY", "SELL"] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() =>
+                          setTradeForm((prev) => ({ ...prev, side: s }))
+                        }
+                        className={`rounded-md py-1.5 text-xs font-semibold transition-colors ${
+                          tradeForm.side === s
+                            ? "bg-card text-ink shadow-2xs"
+                            : "text-ink-secondary hover:text-ink"
+                        }`}
+                      >
+                        {SIDE_LABELS[s]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    資産区分
+                  </label>
+                  <select
+                    value={tradeForm.market}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        market: e.target.value as Market,
+                        settlementManual: false,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="JP">日本株 (JPY)</option>
+                    <option value="US">米国株 (USD)</option>
+                    <option value="FUND">投資信託 (JPY / 1万口)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    口座区分
+                  </label>
+                  <select
+                    value={tradeForm.accountType}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        accountType: e.target.value as AccountType,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="NISA_GROWTH">NISA（成長投資枠）</option>
+                    <option value="NISA_TSUMITATE">NISA（つみたて）</option>
+                    <option value="SPECIFIC">特定口座</option>
+                    <option value="NISA_LEGACY">旧NISA</option>
+                    <option value="GENERAL">一般口座</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    コード / ティッカー
+                  </label>
+                  <input
+                    type="text"
+                    value={tradeForm.symbol}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        symbol: e.target.value,
+                      }))
+                    }
+                    placeholder={tradeForm.market === "US" ? "VOO" : "7203"}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 font-mono text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-ink-secondary">
+                    銘柄名 / ファンド名 *
+                  </label>
+                  <input
+                    type="text"
+                    value={tradeForm.name}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({ ...prev, name: e.target.value }))
+                    }
+                    required
+                    placeholder="例: トヨタ自動車"
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    {tradeForm.market === "FUND" ? "口数 *" : "株数 *"}
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={tradeForm.quantity}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        quantity: e.target.value,
+                      }))
+                    }
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    単価 ({tradeForm.market === "US" ? "USD" : "JPY"}) *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={tradeForm.price}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        price: e.target.value,
+                      }))
+                    }
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    手数料
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={tradeForm.fee}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({ ...prev, fee: e.target.value }))
+                    }
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink-secondary">
+                    税額
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={tradeForm.tax}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({ ...prev, tax: e.target.value }))
+                    }
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {tradeForm.market === "US" && (
+                  <div>
+                    <label className="block font-medium text-ink-secondary">
+                      適用為替レート (USD/JPY)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="1"
+                      value={tradeForm.fxRate}
+                      onChange={(e) =>
+                        setTradeForm((prev) => ({
+                          ...prev,
+                          fxRate: e.target.value,
+                        }))
+                      }
+                      className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="font-medium text-ink-secondary">
+                      受渡金額（円換算）
+                    </label>
+                    {tradeForm.settlementManual && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTradeForm((prev) => ({
+                            ...prev,
+                            settlementManual: false,
+                            settlementAmountJpy: "",
+                          }))
+                        }
+                        className="text-[10px] font-semibold text-brand hover:underline"
+                      >
+                        自動計算に戻す
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={
+                      tradeForm.settlementManual
+                        ? tradeForm.settlementAmountJpy
+                        : estimatedFormSettlement > 0
+                          ? String(estimatedFormSettlement)
+                          : ""
+                    }
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        settlementManual: true,
+                        settlementAmountJpy: e.target.value,
+                      }))
+                    }
+                    placeholder="自動計算"
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs font-semibold text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+
+                {tradeForm.side === "SELL" && (
+                  <div>
+                    <label className="block font-medium text-ink-secondary">
+                      実現損益（円・任意）
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={tradeForm.realizedPnlJpy}
+                      onChange={(e) =>
+                        setTradeForm((prev) => ({
+                          ...prev,
+                          realizedPnlJpy: e.target.value,
+                        }))
+                      }
+                      placeholder="例: 25000 / -12000"
+                      className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Strategy Tags */}
+              <div>
+                <label className="block font-medium text-ink-secondary">
+                  戦略タグ（任意）
+                </label>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {TRADE_TAG_PRESETS.map((tag) => {
+                    const active = tradeForm.tags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => toggleFormTag(tag)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? "bg-brand text-white"
+                            : "border border-hairline bg-card text-ink-secondary hover:bg-subtle"
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  })}
+                  {tradeForm.tags
+                    .filter((t) => !TRADE_TAG_PRESETS.includes(t))
+                    .map((custom) => (
+                      <button
+                        key={custom}
+                        type="button"
+                        onClick={() => toggleFormTag(custom)}
+                        className="rounded-full bg-brand px-2.5 py-1 text-[11px] font-medium text-white"
+                      >
+                        #{custom} ×
+                      </button>
+                    ))}
+                </div>
+                <div className="mt-2 flex gap-1.5">
+                  <input
+                    type="text"
+                    value={tradeForm.customTagInput}
+                    onChange={(e) =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        customTagInput: e.target.value,
+                      }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addCustomFormTag();
+                      }
+                    }}
+                    placeholder="カスタムタグを入力..."
+                    className="min-w-0 flex-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={addCustomFormTag}
+                    className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle"
+                  >
+                    追加
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-ink-secondary">
+                  売買メモ（任意）
+                </label>
+                <textarea
+                  rows={2}
+                  value={tradeForm.memo}
+                  onChange={(e) =>
+                    setTradeForm((prev) => ({ ...prev, memo: e.target.value }))
+                  }
+                  placeholder="例: 増配発表を受けて買い増し"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                />
+              </div>
+
+              {tradeFormError && (
+                <div className="rounded-lg bg-loss-bg px-3 py-2 text-xs font-medium text-loss">
+                  {tradeFormError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 border-t border-hairline pt-3">
+                <button
+                  type="button"
+                  onClick={closeTradeModal}
+                  className="rounded-lg border border-hairline px-3.5 py-2 text-xs font-semibold text-ink-secondary hover:bg-subtle"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+                >
+                  {tradeForm.editingId ? "変更を保存" : "売買を登録"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

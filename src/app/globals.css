@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
+  color-scheme: light;
   --surface-canvas: #f6f7f9;
   --surface-card: #ffffff;
   --surface-subtle: #f1f3f6;
@@ -16,6 +19,39 @@
   --gain-bg: #ecfdf5;
   --loss-ink: #be123c;
   --loss-bg: #fff1f2;
+  --chart-bg: #ffffff;
+  --chart-grid: #e4e7ec;
+  --chart-axis: #596375;
+  --chart-line: #16324f;
+  --chart-cost-bg: #eef2ff;
+  --chart-cost-border: #c7d2fe;
+  --chart-cost-ink: #4338ca;
+}
+
+.dark {
+  color-scheme: dark;
+  --surface-canvas: #0b1120;
+  --surface-card: #111827;
+  --surface-subtle: #1e293b;
+  --border-hairline: #273449;
+  --border-strong: #3b4b63;
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --brand-primary: #3b82f6;
+  --brand-hover: #2563eb;
+  --brand-soft: #172554;
+  --gain-ink: #34d399;
+  --gain-bg: #052e2b;
+  --loss-ink: #fb7185;
+  --loss-bg: #3b0d1b;
+  --chart-bg: #111827;
+  --chart-grid: #273449;
+  --chart-axis: #94a3b8;
+  --chart-line: #60a5fa;
+  --chart-cost-bg: #1e1b4b;
+  --chart-cost-border: #4338ca;
+  --chart-cost-ink: #a5b4fc;
 }
 
 @theme inline {
@@ -23,6 +59,7 @@
   --color-card: var(--surface-card);
   --color-subtle: var(--surface-subtle);
   --color-hairline: var(--border-hairline);
+  --color-border-strong: var(--border-strong);
   --color-ink: var(--ink-primary);
   --color-ink-secondary: var(--ink-secondary);
   --color-ink-muted: var(--ink-muted);
@@ -41,6 +78,40 @@ html,
 body {
   background-color: var(--surface-canvas);
   color: var(--ink-primary);
+}
+
+/* Harmonize pastel status badges in dark mode */
+.dark .bg-amber-50,
+.dark .bg-amber-50\/80,
+.dark .bg-amber-50\/40 {
+  background-color: rgba(120, 53, 15, 0.35);
+}
+.dark .text-amber-800,
+.dark .text-amber-900,
+.dark .text-amber-700 {
+  color: #fcd34d;
+}
+.dark .border-amber-200 {
+  border-color: rgba(217, 119, 6, 0.45);
+}
+.dark .bg-teal-50 {
+  background-color: rgba(19, 78, 74, 0.45);
+}
+.dark .text-teal-800 {
+  color: #5eead4;
+}
+.dark .bg-emerald-50 {
+  background-color: rgba(6, 78, 59, 0.45);
+}
+.dark .text-emerald-800 {
+  color: #6ee7b7;
+}
+.dark .border-emerald-200,
+.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.4);
+}
+.dark .border-rose-200 {
+  border-color: rgba(244, 63, 94, 0.4);
 }
 
 body {

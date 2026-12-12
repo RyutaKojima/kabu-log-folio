@@ -15,6 +15,8 @@ export type CsvImportKind = "SBI_TRADES" | "SBI_HOLDINGS" | "SBI_DIVIDENDS";
 
 export type DataMode = "sample" | "real" | "empty";
 
+export type ThemeMode = "system" | "light" | "dark";
+
 export interface Holding {
   id: string;
   symbol: string;
@@ -25,6 +27,8 @@ export interface Holding {
   quantity: number;
   avgCost: number;
   currentPrice: number;
+  prevClose?: number; // Previous trading day close (native currency) for daily change calculation
+  priceUpdatedAt?: string; // ISO timestamp of latest live quote refresh
   avgFxRate?: number; // Acquisition USD -> JPY rate for USD holdings (optional)
   priceUnit?: number; // 1 for stocks, 10000 for standard Japanese mutual funds (基準価額 per 10,000口)
   dividendMethod?: string; // e.g. "再投資" | "受取"
@@ -51,6 +55,36 @@ export interface Trade {
   realizedPnlJpy?: number;
   source: string;
   memo?: string;
+  tags?: string[];
+}
+
+export interface SymbolNote {
+  symbolKey: string; // Matches getDividendSymbolKey(holding)
+  thesis?: string; // Investment rationale / memo
+  targetPrice?: number; // Native currency target price
+  stopPrice?: number; // Native currency stop/review line
+  updatedAt: string; // YYYY-MM-DD
+}
+
+export interface LiveQuoteItem {
+  symbol: string;
+  market: Market;
+  status: "ok" | "unsupported" | "error";
+  price?: number;
+  prevClose?: number;
+  currency?: Currency;
+  marketTime?: string;
+  message?: string;
+}
+
+export interface LiveQuotesResponse {
+  quotes: LiveQuoteItem[];
+  usdJpy?: {
+    rate: number;
+    prevClose?: number;
+    updatedAt: string;
+  };
+  fetchedAt: string;
 }
 
 export type DividendForecastSource = "manual" | "auto" | "sample";
@@ -188,4 +222,20 @@ export interface ParsedCsvResult<T> {
   aggregatedCount?: number;
   warnings?: string[];
   rawMatrixPreview?: string[][];
+}
+
+export interface PortfolioBackupPayload {
+  version: 1;
+  app: "kabu-log-folio";
+  exportedAt: string;
+  data: {
+    holdings: Holding[];
+    trades: Trade[];
+    dividends: DividendRecord[];
+    dividendForecasts: Record<string, DividendForecast>;
+    symbolNotes: Record<string, SymbolNote>;
+    importHistory: ImportHistoryItem[];
+    usdJpyRate: number;
+    dataMode: DataMode;
+  };
 }

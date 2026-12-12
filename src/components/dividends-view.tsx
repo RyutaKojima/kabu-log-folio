@@ -7,9 +7,9 @@ import {
   MARKET_LABELS,
   estimateHoldingDividend,
   evaluateHolding,
-  formatCurrency,
+  formatCurrencyMasked,
   formatDateJP,
-  formatJpy,
+  formatJpyMasked,
   formatPaymentMonths,
   formatPercent,
   formatQuantity,
@@ -131,6 +131,7 @@ export function DividendsView() {
     dividends,
     dividendForecasts,
     usdJpyRate,
+    privacyMode,
     dataMode,
     upsertDividendForecast,
     mergeDividendForecasts,
@@ -1024,10 +1025,10 @@ export function DividendsView() {
             </span>
           </div>
           <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
-            {formatJpy(kpis.annualNetJpy)}
+            {formatJpyMasked(kpis.annualNetJpy, privacyMode)}
           </div>
           <div className="tabular-nums mt-1 text-xs text-ink-secondary">
-            税引前 {formatJpy(kpis.annualGrossJpy)}
+            税引前 {formatJpyMasked(kpis.annualGrossJpy, privacyMode)}
           </div>
         </div>
 
@@ -1052,11 +1053,11 @@ export function DividendsView() {
             月平均の予想配当（税引後）
           </div>
           <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
-            {formatJpy(kpis.monthlyNetJpy)}
+            {formatJpyMasked(kpis.monthlyNetJpy, privacyMode)}
             <span className="ml-1 text-xs font-medium text-ink-muted">/月</span>
           </div>
           <div className="tabular-nums mt-1 text-xs text-ink-secondary">
-            税引前 {formatJpy(kpis.monthlyGrossJpy)}/月
+            税引前 {formatJpyMasked(kpis.monthlyGrossJpy, privacyMode)}/月
           </div>
         </div>
 
@@ -1066,11 +1067,11 @@ export function DividendsView() {
             <span className="text-[11px]">{dividends.length}件</span>
           </div>
           <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
-            {formatJpy(kpis.totalActualAllJpy)}
+            {formatJpyMasked(kpis.totalActualAllJpy, privacyMode)}
           </div>
           <div className="tabular-nums mt-1 text-xs text-ink-secondary">
             {kpis.latestYear
-              ? `${kpis.latestYear}年計 ${formatJpy(kpis.latestYearActualJpy)}`
+              ? `${kpis.latestYear}年計 ${formatJpyMasked(kpis.latestYearActualJpy, privacyMode)}`
               : "まだ受取履歴がありません"}
           </div>
         </div>
@@ -1192,13 +1193,15 @@ export function DividendsView() {
                       ? "bg-brand-soft ring-1 ring-brand/30"
                       : "hover:bg-subtle/80"
                   }`}
-                  title={`${bucket.month}月: ${formatJpy(bucket.amountJpy)}`}
+                  title={`${bucket.month}月: ${formatJpyMasked(bucket.amountJpy, privacyMode)}`}
                 >
                   <span className="tabular-nums mb-1.5 hidden text-[10px] font-medium text-ink-secondary sm:block">
                     {bucket.amountJpy > 0
-                      ? bucket.amountJpy >= 10000
-                        ? `${(bucket.amountJpy / 10000).toFixed(1)}万`
-                        : `${Math.round(bucket.amountJpy).toLocaleString()}`
+                      ? privacyMode
+                        ? "•••"
+                        : bucket.amountJpy >= 10000
+                          ? `${(bucket.amountJpy / 10000).toFixed(1)}万`
+                          : `${Math.round(bucket.amountJpy).toLocaleString()}`
                       : "—"}
                   </span>
                   <div className="flex h-28 w-full items-end justify-center sm:h-36">
@@ -1238,7 +1241,7 @@ export function DividendsView() {
                 : `対象期間合計（${effectiveYear === "ALL" ? "全期間" : `${effectiveYear}年`}・税引後）`}
             </span>
             <span className="tabular-nums font-bold text-ink">
-              {formatJpy(monthlyData.totalAmount)}
+              {formatJpyMasked(monthlyData.totalAmount, privacyMode)}
             </span>
           </div>
 
@@ -1248,7 +1251,7 @@ export function DividendsView() {
               <div className="flex items-center justify-between">
                 <div className="text-xs font-bold text-ink">
                   {selectedMonthBucket.month}月の内訳（
-                  {formatJpy(selectedMonthBucket.amountJpy)}）
+                  {formatJpyMasked(selectedMonthBucket.amountJpy, privacyMode)}）
                 </div>
                 <button
                   type="button"
@@ -1279,7 +1282,7 @@ export function DividendsView() {
                         </span>
                       </div>
                       <span className="tabular-nums shrink-0 font-semibold text-ink">
-                        {formatJpy(item.amountJpy)}
+                        {formatJpyMasked(item.amountJpy, privacyMode)}
                       </span>
                     </li>
                   ))}
@@ -1480,11 +1483,12 @@ export function DividendsView() {
                         </td>
                         <td className="tabular-nums px-3 py-3 text-right">
                           <div className="font-bold text-ink">
-                            {formatJpy(row.annualNetJpy)}
+                            {formatJpyMasked(row.annualNetJpy, privacyMode)}
                           </div>
                           {row.annualGrossJpy > 0 && (
                             <div className="text-[11px] text-ink-muted">
-                              税引前 {formatJpy(row.annualGrossJpy)}
+                              税引前{" "}
+                              {formatJpyMasked(row.annualGrossJpy, privacyMode)}
                             </div>
                           )}
                         </td>
@@ -1504,7 +1508,7 @@ export function DividendsView() {
                         </td>
                         <td className="tabular-nums px-3 py-3 text-right text-xs font-medium text-ink-secondary">
                           {row.actualTotalJpy > 0
-                            ? formatJpy(row.actualTotalJpy)
+                            ? formatJpyMasked(row.actualTotalJpy, privacyMode)
                             : "—"}
                         </td>
                         <td className="px-4 py-3 text-right">
@@ -1544,7 +1548,7 @@ export function DividendsView() {
               <span className="text-ink-secondary">
                 受取合計（税引後・円換算）:{" "}
                 <strong className="tabular-nums text-sm text-gain">
-                  {formatJpy(filteredActualTotalJpy)}
+                  {formatJpyMasked(filteredActualTotalJpy, privacyMode)}
                 </strong>
               </span>
             </div>
@@ -1603,20 +1607,34 @@ export function DividendsView() {
                             </div>
                           </td>
                           <td className="tabular-nums px-3 py-3 text-right text-xs text-ink-secondary">
-                            {formatCurrency(d.grossAmount, d.currency)}
+                            {formatCurrencyMasked(
+                              d.grossAmount,
+                              d.currency,
+                              privacyMode,
+                            )}
                           </td>
                           <td className="tabular-nums px-3 py-3 text-right text-xs text-ink-muted">
                             {d.tax > 0
-                              ? formatCurrency(d.tax, d.currency)
-                              : "¥0"}
+                              ? formatCurrencyMasked(
+                                  d.tax,
+                                  d.currency,
+                                  privacyMode,
+                                )
+                              : privacyMode
+                                ? "•••"
+                                : "¥0"}
                           </td>
                           <td className="tabular-nums px-3 py-3 text-right">
                             <div className="font-bold text-gain">
-                              {formatJpy(d.netAmountJpy)}
+                              {formatJpyMasked(d.netAmountJpy, privacyMode)}
                             </div>
                             {d.currency === "USD" && (
                               <div className="text-[11px] text-ink-muted">
-                                {formatCurrency(d.netAmount, "USD")}
+                                {formatCurrencyMasked(
+                                  d.netAmount,
+                                  "USD",
+                                  privacyMode,
+                                )}
                                 {d.fxRate ? ` (@¥${d.fxRate.toFixed(1)})` : ""}
                               </div>
                             )}

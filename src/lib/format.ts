@@ -343,3 +343,66 @@ export function formatPaymentMonths(months: number[]): string {
   if (sorted.length === 0) return "未設定";
   return sorted.map((m) => `${m}月`).join("・");
 }
+
+export const MASKED_JPY = "¥•••,•••";
+export const MASKED_USD = "$•••.••";
+
+export function formatJpyMasked(
+  amount: number,
+  privacyMode: boolean,
+  showSign = false,
+): string {
+  if (privacyMode) return MASKED_JPY;
+  return formatJpy(amount, showSign);
+}
+
+export function formatCurrencyMasked(
+  amount: number,
+  currency: Currency,
+  privacyMode: boolean,
+  showSign = false,
+): string {
+  if (privacyMode) return currency === "USD" ? MASKED_USD : MASKED_JPY;
+  return formatCurrency(amount, currency, showSign);
+}
+
+export interface HoldingDayChange {
+  changeNativePerUnit: number;
+  changeRatio: number;
+  dayPnlJpy: number;
+}
+
+export function evaluateHoldingDayChange(
+  holding: Holding,
+  usdJpyRate: number,
+): HoldingDayChange | null {
+  if (
+    typeof holding.prevClose !== "number" ||
+    !Number.isFinite(holding.prevClose) ||
+    holding.prevClose <= 0
+  ) {
+    return null;
+  }
+  const changeNativePerUnit = holding.currentPrice - holding.prevClose;
+  const changeRatio = changeNativePerUnit / holding.prevClose;
+  const unitDivisor =
+    holding.priceUnit ?? (holding.market === "FUND" ? 10000 : 1);
+  const fx = holding.currency === "USD" ? usdJpyRate : 1;
+  const dayPnlJpy = ((changeNativePerUnit * holding.quantity) / unitDivisor) * fx;
+  return {
+    changeNativePerUnit,
+    changeRatio,
+    dayPnlJpy,
+  };
+}
+
+export const TRADE_TAG_PRESETS: string[] = [
+  "高配当",
+  "成長投資",
+  "積立",
+  "押し目買い",
+  "利益確定",
+  "損切り",
+  "リバランス",
+  "長期保有",
+];
