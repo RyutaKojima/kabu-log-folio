@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { AccountType, Market, Trade, TradeSide } from "@/lib/types";
+import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 
 export function TradesView() {
   const searchParams = useSearchParams();
@@ -28,6 +29,9 @@ export function TradesView() {
   );
   const [query, setQuery] = useState(initialQuery);
   const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null);
+
+  const closeDetail = useCallback(() => setSelectedTrade(null), []);
+  useBodyScrollLock(selectedTrade !== null, closeDetail);
 
   const filteredTrades = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -439,14 +443,14 @@ export function TradesView() {
       {/* Trade Detail Modal */}
       {selectedTrade && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="trade-detail-title"
-          onClick={() => setSelectedTrade(null)}
+          onClick={closeDetail}
         >
           <div
-            className="max-h-[88vh] w-full overflow-y-auto rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
