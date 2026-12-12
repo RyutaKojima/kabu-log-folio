@@ -9,15 +9,27 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { getHoldingKey } from "./format";
+import {
+  deriveAcquisitionFxRates,
+  evaluateHolding,
+  getDividendSymbolKey,
+  getHoldingAcquisitionFxRate,
+  getHoldingKey,
+} from "./format";
 import {
   DEFAULT_USD_JPY_RATE,
+  INITIAL_DAILY_SNAPSHOTS,
   INITIAL_DIVIDENDS,
   INITIAL_DIVIDEND_FORECASTS,
   INITIAL_HOLDINGS,
   INITIAL_IMPORT_HISTORY,
   INITIAL_TRADES,
+  INITIAL_WATCHLIST,
 } from "./mock-data";
+import {
+  deleteGenerationSnapshot,
+  saveGenerationSnapshot,
+} from "./snapshot-db";
 import type {
   DataMode,
   DividendForecast,
@@ -26,14 +38,19 @@ import type {
   ImportHistoryItem,
   LastImportUndo,
   LiveQuoteItem,
+  LocalGenerationSnapshot,
+  NisaQuotaConfig,
   PortfolioBackupPayload,
+  PortfolioSnapshotPoint,
   SymbolNote,
   ThemeMode,
   Trade,
+  WatchlistItem,
 } from "./types";
 
 const STORAGE_KEY = "kabu-log-folio:poc:v2";
 const THEME_STORAGE_KEY = "kabu-log-folio:theme";
+const MAX_DAILY_SNAPSHOTS = 1095; // ~3 years
 
 interface PortfolioState {
   holdings: Holding[];
@@ -41,10 +58,15 @@ interface PortfolioState {
   dividends: DividendRecord[];
   dividendForecasts: Record<string, DividendForecast>;
   symbolNotes: Record<string, SymbolNote>;
+  watchlist: WatchlistItem[];
+  dailySnapshots: PortfolioSnapshotPoint[];
+  nisaConfig: NisaQuotaConfig;
   importHistory: ImportHistoryItem[];
   lastImportUndo: LastImportUndo | null;
   usdJpyRate: number;
   lastQuotesUpdatedAt: string | null;
+  lastJsonBackupAt: string | null;
+  backupReminderDismissedAt: string | null;
   privacyMode: boolean;
   themeMode: ThemeMode;
   dataMode: DataMode;
@@ -56,10 +78,15 @@ const DEFAULT_STATE: PortfolioState = {
   dividends: INITIAL_DIVIDENDS,
   dividendForecasts: INITIAL_DIVIDEND_FORECASTS,
   symbolNotes: {},
+  watchlist: INITIAL_WATCHLIST,
+  dailySnapshots: INITIAL_DAILY_SNAPSHOTS,
+  nisaConfig: {},
   importHistory: INITIAL_IMPORT_HISTORY,
   lastImportUndo: null,
   usdJpyRate: DEFAULT_USD_JPY_RATE,
   lastQuotesUpdatedAt: null,
+  lastJsonBackupAt: null,
+  backupReminderDismissedAt: null,
   privacyMode: false,
   themeMode: "system",
   dataMode: "sample",
@@ -68,8 +95,104 @@ const DEFAULT_STATE: PortfolioState = {
 let cachedClientState: PortfolioState | null = null;
 const listeners = new Set<() => void>();
 
+let snapshotRevisionCounter = 0;
+const snapshotListeners = new Set<() => void>();
+
 function emitChange() {
   listeners.forEach((listener) => listener());
+}
+
+function emitSnapshotChange() {
+  snapshotRevisionCounter += 1;
+  snapshotListeners.forEach((listener) => listener());
+}
+
+function subscribeSnapshotRevision(listener: () => void) {
+  snapshotListeners.add(listener);
+  return () => {
+    snapshotListeners.delete(listener);
+  };
+}
+
+function getSnapshotRevision(): number {
+  return snapshotRevisionCounter;
+}
+
+function getServerSnapshotRevision(): number {
+  return 0;
+}
+
+function computeSnapshotPoint(
+  holdings: Holding[],
+  trades: Trade[],
+  usdJpyRate: number,
+  dateIso: string,
+): PortfolioSnapshotPoint | null {
+  if (holdings.length === 0) return null;
+  const derivedFxMap = deriveAcquisitionFxRates(trades);
+  let totalValueJpy = 0;
+  let totalCostJpy = 0;
+  for (const h of holdings) {
+    const acqFx = getHoldingAcquisitionFxRate(h, derivedFxMap);
+    const val = evaluateHolding(h, usdJpyRate, acqFx?.rate);
+    totalValueJpy += val.marketValueJpy;
+    totalCostJpy += val.costJpy;
+  }
+  totalValueJpy = Math.round(totalValueJpy);
+  totalCostJpy = Math.round(totalCostJpy);
+  return {
+    date: dateIso,
+    totalValueJpy,
+    totalCostJpy,
+    totalPnlJpy: totalValueJpy - totalCostJpy,
+    usdJpyRate,
+  };
+}
+
+function upsertDailySnapshotList(
+  existing: PortfolioSnapshotPoint[],
+  point: PortfolioSnapshotPoint | null,
+): PortfolioSnapshotPoint[] {
+  if (!point) return existing;
+  const filtered = existing.filter((p) => p.date !== point.date);
+  filtered.push(point);
+  filtered.sort((a, b) => a.date.localeCompare(b.date));
+  if (filtered.length > MAX_DAILY_SNAPSHOTS) {
+    return filtered.slice(filtered.length - MAX_DAILY_SNAPSHOTS);
+  }
+  return filtered;
+}
+
+function buildBackupPayloadFromState(
+  current: PortfolioState,
+): PortfolioBackupPayload {
+  return {
+    version: 1,
+    app: "kabu-log-folio",
+    exportedAt: new Date().toISOString(),
+    data: {
+      holdings: current.holdings,
+      trades: current.trades,
+      dividends: current.dividends,
+      dividendForecasts: current.dividendForecasts,
+      symbolNotes: current.symbolNotes,
+      watchlist: current.watchlist,
+      dailySnapshots: current.dailySnapshots,
+      nisaConfig: current.nisaConfig,
+      importHistory: current.importHistory,
+      usdJpyRate: current.usdJpyRate,
+      dataMode: current.dataMode,
+    },
+  };
+}
+
+function recordAutoGeneration(reason: string, stateSnapshot: PortfolioState) {
+  void saveGenerationSnapshot(
+    reason,
+    buildBackupPayloadFromState(stateSnapshot),
+  ).then((saved) => {
+    if (saved) emitSnapshotChange();
+  });
 }
 
 function createUndoSnapshot(
@@ -138,6 +261,25 @@ function readClientState(): PortfolioState {
         ? parsed.symbolNotes
         : {};
 
+    const watchlist = Array.isArray(parsed.watchlist)
+      ? parsed.watchlist
+      : dataMode === "sample"
+        ? INITIAL_WATCHLIST
+        : [];
+
+    const dailySnapshots = Array.isArray(parsed.dailySnapshots)
+      ? parsed.dailySnapshots
+      : dataMode === "sample"
+        ? INITIAL_DAILY_SNAPSHOTS
+        : [];
+
+    const nisaConfig: NisaQuotaConfig =
+      parsed.nisaConfig &&
+      typeof parsed.nisaConfig === "object" &&
+      !Array.isArray(parsed.nisaConfig)
+        ? parsed.nisaConfig
+        : {};
+
     const lastImportUndo =
       parsed.lastImportUndo &&
       typeof parsed.lastImportUndo === "object" &&
@@ -158,6 +300,9 @@ function readClientState(): PortfolioState {
       dividends,
       dividendForecasts,
       symbolNotes,
+      watchlist,
+      dailySnapshots,
+      nisaConfig,
       importHistory,
       lastImportUndo,
       usdJpyRate:
@@ -167,6 +312,14 @@ function readClientState(): PortfolioState {
       lastQuotesUpdatedAt:
         typeof parsed.lastQuotesUpdatedAt === "string"
           ? parsed.lastQuotesUpdatedAt
+          : null,
+      lastJsonBackupAt:
+        typeof parsed.lastJsonBackupAt === "string"
+          ? parsed.lastJsonBackupAt
+          : null,
+      backupReminderDismissedAt:
+        typeof parsed.backupReminderDismissedAt === "string"
+          ? parsed.backupReminderDismissedAt
           : null,
       privacyMode: Boolean(parsed.privacyMode),
       themeMode,
@@ -232,11 +385,13 @@ export type BackupImportResult =
         trades: number;
         dividends: number;
         symbolNotes: number;
+        watchlist: number;
       };
     }
   | { ok: false; error: string };
 
 interface PortfolioContextValue extends PortfolioState {
+  snapshotRevision: number;
   setUsdJpyRate: (rate: number) => void;
   togglePrivacyMode: () => void;
   setThemeMode: (mode: ThemeMode) => void;
@@ -245,7 +400,15 @@ interface PortfolioContextValue extends PortfolioState {
     quotes: LiveQuoteItem[],
     nextUsdJpyRate?: number,
     fetchedAt?: string,
-  ) => { updatedHoldingsCount: number; updatedFx: boolean };
+  ) => {
+    updatedHoldingsCount: number;
+    updatedWatchlistCount: number;
+    updatedFx: boolean;
+  };
+  applySectorUpdates: (
+    updates: Array<{ key: string; sector: string }>,
+    options?: { overwriteExisting?: boolean },
+  ) => { updatedHoldingsCount: number; updatedWatchlistCount: number };
   addHolding: (holding: Holding) => void;
   updateHolding: (holding: Holding) => void;
   deleteHolding: (holdingId: string) => void;
@@ -254,6 +417,11 @@ interface PortfolioContextValue extends PortfolioState {
   deleteTrade: (tradeId: string) => void;
   upsertSymbolNote: (note: SymbolNote) => void;
   deleteSymbolNote: (symbolKey: string) => void;
+  addWatchlistItem: (item: WatchlistItem) => void;
+  updateWatchlistItem: (item: WatchlistItem) => void;
+  deleteWatchlistItem: (id: string) => void;
+  recordTodaySnapshot: () => void;
+  updateNisaConfig: (patch: Partial<NisaQuotaConfig>) => void;
   importTrades: (newTrades: Trade[], historyItem: ImportHistoryItem) => void;
   importHoldings: (
     newHoldings: Holding[],
@@ -275,6 +443,12 @@ interface PortfolioContextValue extends PortfolioState {
   deleteDividendForecast: (symbolKey: string) => void;
   exportBackupJson: () => string;
   importBackupJson: (rawJson: string) => BackupImportResult;
+  dismissBackupReminder: () => void;
+  createManualSnapshot: (label?: string) => Promise<boolean>;
+  restoreGenerationSnapshot: (
+    snapshot: LocalGenerationSnapshot,
+  ) => BackupImportResult;
+  removeGenerationSnapshot: (id: string) => Promise<void>;
   clearAllData: () => void;
   resetDemoData: () => void;
 }
@@ -286,6 +460,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     subscribe,
     readClientState,
     getServerSnapshot,
+  );
+  const snapshotRevision = useSyncExternalStore(
+    subscribeSnapshotRevision,
+    getSnapshotRevision,
+    getServerSnapshotRevision,
   );
 
   // Sync HTML .dark class and theme-color meta with themeMode
@@ -309,6 +488,33 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     media.addEventListener("change", applyTheme);
     return () => media.removeEventListener("change", applyTheme);
   }, [state.themeMode]);
+
+  // Automatically record/refresh today's portfolio valuation snapshot locally
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (state.holdings.length === 0) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const point = computeSnapshotPoint(
+      state.holdings,
+      state.trades,
+      state.usdJpyRate,
+      todayIso,
+    );
+    if (!point) return;
+    const existingToday = state.dailySnapshots.find((p) => p.date === todayIso);
+    if (
+      existingToday &&
+      existingToday.totalValueJpy === point.totalValueJpy &&
+      existingToday.totalCostJpy === point.totalCostJpy
+    ) {
+      return;
+    }
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      dailySnapshots: upsertDailySnapshotList(current.dailySnapshots, point),
+    });
+  }, [state.holdings, state.trades, state.usdJpyRate, state.dailySnapshots]);
 
   const setUsdJpyRate = useCallback((rate: number) => {
     if (!Number.isFinite(rate) || rate <= 0) return;
@@ -350,7 +556,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       quotes: LiveQuoteItem[],
       nextUsdJpyRate?: number,
       fetchedAt?: string,
-    ): { updatedHoldingsCount: number; updatedFx: boolean } => {
+    ): {
+      updatedHoldingsCount: number;
+      updatedWatchlistCount: number;
+      updatedFx: boolean;
+    } => {
       const current = readClientState();
       const timestamp = fetchedAt ?? new Date().toISOString();
       const todayIso = timestamp.slice(0, 10);
@@ -382,23 +592,111 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         };
       });
 
+      let updatedWatchlistCount = 0;
+      const nextWatchlist = current.watchlist.map((w) => {
+        if (w.market === "FUND" || !w.symbol.trim()) return w;
+        const matched = quoteByKey.get(
+          `${w.market}|${w.symbol.trim().toUpperCase()}`,
+        );
+        if (!matched || typeof matched.price !== "number") return w;
+        updatedWatchlistCount += 1;
+        return {
+          ...w,
+          currentPrice: matched.price,
+          prevClose:
+            typeof matched.prevClose === "number" && matched.prevClose > 0
+              ? matched.prevClose
+              : w.prevClose,
+          priceUpdatedAt: matched.marketTime ?? timestamp,
+          updatedAt: todayIso,
+        };
+      });
+
       const updatedFx =
         typeof nextUsdJpyRate === "number" &&
         Number.isFinite(nextUsdJpyRate) &&
         nextUsdJpyRate > 0;
 
-      if (updatedHoldingsCount > 0 || updatedFx) {
+      const finalFx = updatedFx
+        ? Number(nextUsdJpyRate.toFixed(2))
+        : current.usdJpyRate;
+
+      if (
+        updatedHoldingsCount > 0 ||
+        updatedWatchlistCount > 0 ||
+        updatedFx
+      ) {
+        const snapPoint = computeSnapshotPoint(
+          nextHoldings,
+          current.trades,
+          finalFx,
+          todayIso,
+        );
         writeClientState({
           ...current,
           holdings: nextHoldings,
-          usdJpyRate: updatedFx
-            ? Number(nextUsdJpyRate.toFixed(2))
-            : current.usdJpyRate,
+          watchlist: nextWatchlist,
+          dailySnapshots: upsertDailySnapshotList(
+            current.dailySnapshots,
+            snapPoint,
+          ),
+          usdJpyRate: finalFx,
           lastQuotesUpdatedAt: timestamp,
         });
       }
 
-      return { updatedHoldingsCount, updatedFx };
+      return { updatedHoldingsCount, updatedWatchlistCount, updatedFx };
+    },
+    [],
+  );
+
+  const applySectorUpdates = useCallback(
+    (
+      updates: Array<{ key: string; sector: string }>,
+      options?: { overwriteExisting?: boolean },
+    ): { updatedHoldingsCount: number; updatedWatchlistCount: number } => {
+      const current = readClientState();
+      const sectorMap = new Map<string, string>();
+      for (const item of updates) {
+        if (item.key && item.sector.trim()) {
+          sectorMap.set(item.key, item.sector.trim());
+        }
+      }
+      if (sectorMap.size === 0) {
+        return { updatedHoldingsCount: 0, updatedWatchlistCount: 0 };
+      }
+
+      const overwrite = Boolean(options?.overwriteExisting);
+      let updatedHoldingsCount = 0;
+      const nextHoldings = current.holdings.map((h) => {
+        if (!overwrite && h.sector?.trim()) return h;
+        const key = getDividendSymbolKey(h);
+        const found = sectorMap.get(key);
+        if (!found || found === h.sector) return h;
+        updatedHoldingsCount += 1;
+        return { ...h, sector: found };
+      });
+
+      let updatedWatchlistCount = 0;
+      const nextWatchlist = current.watchlist.map((w) => {
+        if (!overwrite && w.sector?.trim()) return w;
+        const key = getDividendSymbolKey(w);
+        const found = sectorMap.get(key);
+        if (!found || found === w.sector) return w;
+        updatedWatchlistCount += 1;
+        return { ...w, sector: found };
+      });
+
+      if (updatedHoldingsCount > 0 || updatedWatchlistCount > 0) {
+        recordAutoGeneration("セクター一括補完前", current);
+        writeClientState({
+          ...current,
+          holdings: nextHoldings,
+          watchlist: nextWatchlist,
+        });
+      }
+
+      return { updatedHoldingsCount, updatedWatchlistCount };
     },
     [],
   );
@@ -422,6 +720,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const deleteHolding = useCallback((holdingId: string) => {
     const current = readClientState();
+    recordAutoGeneration("保有銘柄の削除前", current);
     writeClientState({
       ...current,
       holdings: current.holdings.filter((h) => h.id !== holdingId),
@@ -453,6 +752,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const deleteTrade = useCallback((tradeId: string) => {
     const current = readClientState();
+    recordAutoGeneration("売買記録の削除前", current);
     writeClientState({
       ...current,
       trades: current.trades.filter((t) => t.id !== tradeId),
@@ -490,9 +790,62 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const addWatchlistItem = useCallback((item: WatchlistItem) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      watchlist: [item, ...current.watchlist],
+      dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
+    });
+  }, []);
+
+  const updateWatchlistItem = useCallback((item: WatchlistItem) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      watchlist: current.watchlist.map((w) => (w.id === item.id ? item : w)),
+    });
+  }, []);
+
+  const deleteWatchlistItem = useCallback((id: string) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      watchlist: current.watchlist.filter((w) => w.id !== id),
+    });
+  }, []);
+
+  const recordTodaySnapshot = useCallback(() => {
+    const current = readClientState();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const point = computeSnapshotPoint(
+      current.holdings,
+      current.trades,
+      current.usdJpyRate,
+      todayIso,
+    );
+    if (!point) return;
+    writeClientState({
+      ...current,
+      dailySnapshots: upsertDailySnapshotList(current.dailySnapshots, point),
+    });
+  }, []);
+
+  const updateNisaConfig = useCallback((patch: Partial<NisaQuotaConfig>) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      nisaConfig: {
+        ...current.nisaConfig,
+        ...patch,
+      },
+    });
+  }, []);
+
   const importTrades = useCallback(
     (newTrades: Trade[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
+      recordAutoGeneration(`約定CSV取込前 (${historyItem.fileName})`, current);
       const isFromSample = current.dataMode === "sample";
       const undo = createUndoSnapshot(current, historyItem);
       const baseTrades = isFromSample ? [] : current.trades;
@@ -505,6 +858,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         trades: mergedTrades,
         dividends: isFromSample ? [] : current.dividends,
         dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        watchlist: isFromSample ? [] : current.watchlist,
+        dailySnapshots: isFromSample ? [] : current.dailySnapshots,
         importHistory: isFromSample
           ? [historyItem]
           : [historyItem, ...current.importHistory],
@@ -522,13 +877,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       historyItem: ImportHistoryItem,
     ) => {
       const current = readClientState();
+      recordAutoGeneration(`保有CSV取込前 (${historyItem.fileName})`, current);
       const isFromSample = current.dataMode === "sample";
       const undo = createUndoSnapshot(current, historyItem);
       const baseHoldings = isFromSample ? [] : current.holdings;
       let nextHoldings: Holding[];
 
       if (mode === "replace" || isFromSample) {
-        // Preserve manually entered avgFxRate / sector on matching keys when replacing real holdings
         const prevMetaByKey = new Map<
           string,
           { avgFxRate?: number; sector?: string }
@@ -572,12 +927,23 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         nextHoldings = Array.from(byKey.values());
       }
 
+      const nextTrades = isFromSample ? [] : current.trades;
+      const baseSnapshots = isFromSample ? [] : current.dailySnapshots;
+      const todayPoint = computeSnapshotPoint(
+        nextHoldings,
+        nextTrades,
+        current.usdJpyRate,
+        new Date().toISOString().slice(0, 10),
+      );
+
       writeClientState({
         ...current,
         holdings: nextHoldings,
-        trades: isFromSample ? [] : current.trades,
+        trades: nextTrades,
         dividends: isFromSample ? [] : current.dividends,
         dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        watchlist: isFromSample ? [] : current.watchlist,
+        dailySnapshots: upsertDailySnapshotList(baseSnapshots, todayPoint),
         importHistory: isFromSample
           ? [historyItem]
           : [historyItem, ...current.importHistory],
@@ -591,6 +957,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const importDividends = useCallback(
     (newDividends: DividendRecord[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
+      recordAutoGeneration(`配当CSV取込前 (${historyItem.fileName})`, current);
       const isFromSample = current.dataMode === "sample";
       const undo = createUndoSnapshot(current, historyItem);
       const baseDividends = isFromSample ? [] : current.dividends;
@@ -603,6 +970,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         trades: isFromSample ? [] : current.trades,
         dividends: mergedDividends,
         dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        watchlist: isFromSample ? [] : current.watchlist,
+        dailySnapshots: isFromSample ? [] : current.dailySnapshots,
         importHistory: isFromSample
           ? [historyItem]
           : [historyItem, ...current.importHistory],
@@ -707,49 +1076,14 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const exportBackupJson = useCallback((): string => {
-    const current = readClientState();
-    const payload: PortfolioBackupPayload = {
-      version: 1,
-      app: "kabu-log-folio",
-      exportedAt: new Date().toISOString(),
-      data: {
-        holdings: current.holdings,
-        trades: current.trades,
-        dividends: current.dividends,
-        dividendForecasts: current.dividendForecasts,
-        symbolNotes: current.symbolNotes,
-        importHistory: current.importHistory,
-        usdJpyRate: current.usdJpyRate,
-        dataMode: current.dataMode,
-      },
-    };
-    return JSON.stringify(payload, null, 2);
-  }, []);
-
-  const importBackupJson = useCallback((rawJson: string): BackupImportResult => {
-    try {
-      const parsed = JSON.parse(rawJson) as Partial<PortfolioBackupPayload> & {
-        holdings?: unknown;
-      };
-
-      const body =
-        parsed &&
-        parsed.app === "kabu-log-folio" &&
-        parsed.data &&
-        typeof parsed.data === "object"
-          ? parsed.data
-          : null;
-
-      if (!body) {
-        return {
-          ok: false,
-          error:
-            "Kabu Log Folio のバックアップJSON形式ではありません（version / app / data が見つかりません）。",
-        };
-      }
-
+  const applyPayloadToState = useCallback(
+    (
+      payload: PortfolioBackupPayload,
+      reasonBeforeRestore: string,
+    ): BackupImportResult => {
+      const body = payload.data;
       if (
+        !body ||
         !Array.isArray(body.holdings) ||
         !Array.isArray(body.trades) ||
         !Array.isArray(body.dividends)
@@ -757,11 +1091,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         return {
           ok: false,
           error:
-            "バックアップファイル内の holdings / trades / dividends が不正な形式です。",
+            "バックアップ内の holdings / trades / dividends が不正な形式です。",
         };
       }
 
       const current = readClientState();
+      recordAutoGeneration(reasonBeforeRestore, current);
+
       const nextHoldings = body.holdings as Holding[];
       const nextTrades = body.trades as Trade[];
       const nextDividends = body.dividends as DividendRecord[];
@@ -776,6 +1112,18 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         typeof body.symbolNotes === "object" &&
         !Array.isArray(body.symbolNotes)
           ? (body.symbolNotes as Record<string, SymbolNote>)
+          : {};
+      const nextWatchlist = Array.isArray(body.watchlist)
+        ? (body.watchlist as WatchlistItem[])
+        : [];
+      const nextSnapshots = Array.isArray(body.dailySnapshots)
+        ? (body.dailySnapshots as PortfolioSnapshotPoint[])
+        : [];
+      const nextNisaConfig: NisaQuotaConfig =
+        body.nisaConfig &&
+        typeof body.nisaConfig === "object" &&
+        !Array.isArray(body.nisaConfig)
+          ? body.nisaConfig
           : {};
       const nextHistory = Array.isArray(body.importHistory)
         ? (body.importHistory as ImportHistoryItem[])
@@ -793,7 +1141,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           ? body.dataMode
           : nextHoldings.length === 0 &&
               nextTrades.length === 0 &&
-              nextDividends.length === 0
+              nextDividends.length === 0 &&
+              nextWatchlist.length === 0
             ? "empty"
             : "real";
 
@@ -804,6 +1153,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         dividends: nextDividends,
         dividendForecasts: nextForecasts,
         symbolNotes: nextNotes,
+        watchlist: nextWatchlist,
+        dailySnapshots: nextSnapshots,
+        nisaConfig: nextNisaConfig,
         importHistory: nextHistory,
         lastImportUndo: null,
         usdJpyRate: nextRate,
@@ -817,28 +1169,114 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           trades: nextTrades.length,
           dividends: nextDividends.length,
           symbolNotes: Object.keys(nextNotes).length,
+          watchlist: nextWatchlist.length,
         },
       };
-    } catch {
-      return {
-        ok: false,
-        error: "JSONの解析に失敗しました。ファイルが破損していないか確認してください。",
-      };
-    }
+    },
+    [],
+  );
+
+  const exportBackupJson = useCallback((): string => {
+    const current = readClientState();
+    const nowIso = new Date().toISOString();
+    const payload = buildBackupPayloadFromState(current);
+    writeClientState({
+      ...current,
+      lastJsonBackupAt: nowIso,
+      backupReminderDismissedAt: null,
+    });
+    return JSON.stringify(payload, null, 2);
+  }, []);
+
+  const importBackupJson = useCallback(
+    (rawJson: string): BackupImportResult => {
+      try {
+        const parsed = JSON.parse(rawJson) as Partial<PortfolioBackupPayload>;
+        if (
+          !parsed ||
+          parsed.app !== "kabu-log-folio" ||
+          !parsed.data ||
+          typeof parsed.data !== "object"
+        ) {
+          return {
+            ok: false,
+            error:
+              "Kabu Log Folio のバックアップJSON形式ではありません（version / app / data が見つかりません）。",
+          };
+        }
+        return applyPayloadToState(
+          parsed as PortfolioBackupPayload,
+          "JSONバックアップ復元前",
+        );
+      } catch {
+        return {
+          ok: false,
+          error:
+            "JSONの解析に失敗しました。ファイルが破損していないか確認してください。",
+        };
+      }
+    },
+    [applyPayloadToState],
+  );
+
+  const dismissBackupReminder = useCallback(() => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      backupReminderDismissedAt: new Date().toISOString(),
+    });
+  }, []);
+
+  const createManualSnapshot = useCallback(
+    async (label?: string): Promise<boolean> => {
+      const current = readClientState();
+      const reason = label?.trim() ? `手動記録: ${label.trim()}` : "手動スナップショット";
+      const saved = await saveGenerationSnapshot(
+        reason,
+        buildBackupPayloadFromState(current),
+      );
+      if (saved) {
+        emitSnapshotChange();
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
+
+  const restoreGenerationSnapshot = useCallback(
+    (snapshot: LocalGenerationSnapshot): BackupImportResult => {
+      return applyPayloadToState(
+        snapshot.payload,
+        `世代復元前 (${snapshot.reason})`,
+      );
+    },
+    [applyPayloadToState],
+  );
+
+  const removeGenerationSnapshot = useCallback(async (id: string) => {
+    await deleteGenerationSnapshot(id);
+    emitSnapshotChange();
   }, []);
 
   const clearAllData = useCallback(() => {
     const current = readClientState();
+    recordAutoGeneration("全データクリア前", current);
     writeClientState({
       holdings: [],
       trades: [],
       dividends: [],
       dividendForecasts: {},
       symbolNotes: {},
+      watchlist: [],
+      dailySnapshots: [],
+      nisaConfig: {},
       importHistory: [],
       lastImportUndo: null,
       usdJpyRate: current.usdJpyRate,
       lastQuotesUpdatedAt: null,
+      lastJsonBackupAt: current.lastJsonBackupAt,
+      backupReminderDismissedAt: current.backupReminderDismissedAt,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
       dataMode: "empty",
@@ -847,6 +1285,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const resetDemoData = useCallback(() => {
     const current = readClientState();
+    recordAutoGeneration("サンプルデータ復元前", current);
     writeClientState({
       ...DEFAULT_STATE,
       privacyMode: current.privacyMode,
@@ -857,11 +1296,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PortfolioContextValue>(
     () => ({
       ...state,
+      snapshotRevision,
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
       updateHoldingAvgFxRate,
       applyLiveQuotes,
+      applySectorUpdates,
       addHolding,
       updateHolding,
       deleteHolding,
@@ -870,6 +1311,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteTrade,
       upsertSymbolNote,
       deleteSymbolNote,
+      addWatchlistItem,
+      updateWatchlistItem,
+      deleteWatchlistItem,
+      recordTodaySnapshot,
+      updateNisaConfig,
       importTrades,
       importHoldings,
       importDividends,
@@ -881,16 +1327,22 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteDividendForecast,
       exportBackupJson,
       importBackupJson,
+      dismissBackupReminder,
+      createManualSnapshot,
+      restoreGenerationSnapshot,
+      removeGenerationSnapshot,
       clearAllData,
       resetDemoData,
     }),
     [
       state,
+      snapshotRevision,
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
       updateHoldingAvgFxRate,
       applyLiveQuotes,
+      applySectorUpdates,
       addHolding,
       updateHolding,
       deleteHolding,
@@ -899,6 +1351,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteTrade,
       upsertSymbolNote,
       deleteSymbolNote,
+      addWatchlistItem,
+      updateWatchlistItem,
+      deleteWatchlistItem,
+      recordTodaySnapshot,
+      updateNisaConfig,
       importTrades,
       importHoldings,
       importDividends,
@@ -910,6 +1367,10 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteDividendForecast,
       exportBackupJson,
       importBackupJson,
+      dismissBackupReminder,
+      createManualSnapshot,
+      restoreGenerationSnapshot,
+      removeGenerationSnapshot,
       clearAllData,
       resetDemoData,
     ],

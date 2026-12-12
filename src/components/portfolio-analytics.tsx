@@ -43,6 +43,9 @@ interface PortfolioAnalyticsProps {
   totalValueJpy: number;
   totalPnlJpy: number;
   privacyMode: boolean;
+  unclassifiedSectorCount?: number;
+  onAutoFillSectors?: () => void;
+  isAutoFillingSectors?: boolean;
 }
 
 const TAB_LABELS: { id: AllocationTab; label: string }[] = [
@@ -62,6 +65,9 @@ export function PortfolioAnalytics({
   totalValueJpy,
   totalPnlJpy,
   privacyMode,
+  unclassifiedSectorCount = 0,
+  onAutoFillSectors,
+  isAutoFillingSectors = false,
 }: PortfolioAnalyticsProps) {
   const [activeTab, setActiveTab] = useState<AllocationTab>("market");
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -408,9 +414,25 @@ export function PortfolioAnalytics({
           {/* Right: Allocation Donut Chart */}
           <div className="flex flex-col rounded-xl border border-hairline bg-subtle/45 p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-ink-muted">
-                資産構成比（評価額ベース）
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-ink-muted">
+                  資産構成比（評価額ベース）
+                </span>
+                {activeTab === "sector" &&
+                  unclassifiedSectorCount > 0 &&
+                  onAutoFillSectors && (
+                    <button
+                      type="button"
+                      disabled={isAutoFillingSectors}
+                      onClick={onAutoFillSectors}
+                      className="rounded-md border border-brand/30 bg-brand-soft px-2 py-0.5 text-[10px] font-semibold text-brand transition-colors hover:bg-brand hover:text-white disabled:opacity-50"
+                    >
+                      {isAutoFillingSectors
+                        ? "セクター取得中..."
+                        : `未分類(${unclassifiedSectorCount}件)を自動補完`}
+                    </button>
+                  )}
+              </div>
               <div className="inline-flex rounded-lg border border-hairline bg-card p-0.5">
                 {TAB_LABELS.map((tab) => (
                   <button

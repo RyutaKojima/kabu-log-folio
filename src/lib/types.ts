@@ -224,6 +224,71 @@ export interface ParsedCsvResult<T> {
   rawMatrixPreview?: string[][];
 }
 
+export interface WatchlistItem {
+  id: string;
+  symbol: string;
+  name: string;
+  market: Market;
+  currency: Currency;
+  currentPrice?: number;
+  prevClose?: number;
+  targetBuyPrice?: number;
+  annualDividendPerShare?: number;
+  sector?: string;
+  memo?: string;
+  priceUpdatedAt?: string;
+  addedAt: string; // YYYY-MM-DD
+  updatedAt: string; // YYYY-MM-DD
+}
+
+export interface PortfolioSnapshotPoint {
+  date: string; // YYYY-MM-DD
+  totalValueJpy: number;
+  totalCostJpy: number;
+  totalPnlJpy: number;
+  usdJpyRate: number;
+}
+
+export interface NisaQuotaConfig {
+  targetYear?: number;
+  manualAnnualGrowthJpy?: number;
+  manualAnnualTsumitateJpy?: number;
+  manualLifetimeGrowthAdjustmentJpy?: number;
+  manualLifetimeTsumitateAdjustmentJpy?: number;
+}
+
+export interface SectorLookupItem {
+  key: string;
+  symbol: string;
+  market: Market;
+  status: "ok" | "not_found" | "error";
+  sector?: string;
+  shortName?: string;
+  quoteType?: string;
+}
+
+export interface SectorLookupResponse {
+  results: SectorLookupItem[];
+  fetchedAt: string;
+}
+
+export type BenchmarkId = "SP500" | "NIKKEI225" | "TOPIX";
+
+export type PortfolioHistoryRange = "3m" | "6m" | "1y" | "3y";
+
+export interface SimpleClosePoint {
+  date: string; // YYYY-MM-DD
+  close: number;
+}
+
+export interface PortfolioHistoryApiResponse {
+  range: PortfolioHistoryRange;
+  stockSeries: Record<string, SimpleClosePoint[]>; // keyed by `${market}|${SYMBOL}`
+  usdJpySeries: SimpleClosePoint[];
+  benchmarks: Partial<Record<BenchmarkId, SimpleClosePoint[]>>;
+  fetchedAt: string;
+}
+
 export interface PortfolioBackupPayload {
   version: 1;
   app: "kabu-log-folio";
@@ -234,8 +299,24 @@ export interface PortfolioBackupPayload {
     dividends: DividendRecord[];
     dividendForecasts: Record<string, DividendForecast>;
     symbolNotes: Record<string, SymbolNote>;
+    watchlist?: WatchlistItem[];
+    dailySnapshots?: PortfolioSnapshotPoint[];
+    nisaConfig?: NisaQuotaConfig;
     importHistory: ImportHistoryItem[];
     usdJpyRate: number;
     dataMode: DataMode;
   };
+}
+
+export interface LocalGenerationSnapshot {
+  id: string;
+  createdAt: string;
+  reason: string;
+  counts: {
+    holdings: number;
+    trades: number;
+    dividends: number;
+    watchlist: number;
+  };
+  payload: PortfolioBackupPayload;
 }
