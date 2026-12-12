@@ -37,6 +37,51 @@ const NAV_ITEMS: NavItem[] = [
     ),
   },
   {
+    href: "/charts",
+    label: "価格・売買チャート",
+    shortLabel: "チャート",
+    id: "nav-charts",
+    icon: (active) => (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={active ? 2.1 : 1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-5 w-5"
+        aria-hidden="true"
+      >
+        <path d="M3 3v18h18" />
+        <path d="m19 9-5 5-4-4-3 3" />
+      </svg>
+    ),
+  },
+  {
+    href: "/dividends",
+    label: "配当管理",
+    shortLabel: "配当",
+    id: "nav-dividends",
+    icon: (active) => (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={active ? 2.1 : 1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-5 w-5"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9.5 8.5 12 12l2.5-3.5" />
+        <path d="M9 13h6" />
+        <path d="M9 15.5h6" />
+        <path d="M12 12v5.5" />
+      </svg>
+    ),
+  },
+  {
     href: "/trades",
     label: "売買記録",
     shortLabel: "売買記録",
@@ -64,7 +109,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     href: "/import",
     label: "CSVインポート",
-    shortLabel: "インポート",
+    shortLabel: "取込",
     id: "nav-import",
     icon: (active) => (
       <svg
@@ -105,6 +150,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const {
     holdings,
     trades,
+    dividends,
     usdJpyRate,
     dataMode,
     setUsdJpyRate,
@@ -146,6 +192,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const getBadgeCount = (href: string): number | null => {
     if (href === "/") return holdings.length;
+    if (href === "/dividends") return dividends.length;
     if (href === "/trades") return trades.length;
     return null;
   };
@@ -330,7 +377,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-label="モバイルメニュー"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-card/95 backdrop-blur md:hidden"
       >
-        <div className="grid h-16 grid-cols-3">
+        <div className="grid h-16 grid-cols-5">
           {NAV_ITEMS.map((item) => {
             const active =
               item.href === "/"

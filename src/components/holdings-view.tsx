@@ -6,16 +6,20 @@ import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
   SIDE_LABELS,
+  estimateHoldingDividend,
   evaluateHolding,
   formatCurrency,
   formatDateJP,
   formatJpy,
+  formatPaymentMonths,
   formatPercent,
   formatQuantity,
+  getDividendSymbolKey,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { AccountType, Holding, Market } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { StockPriceChart } from "./stock-price-chart";
 
 type SortKey = "value_desc" | "pnl_rate_desc" | "pnl_desc" | "symbol_asc";
 
@@ -31,7 +35,14 @@ interface EnrichedHolding {
 }
 
 export function HoldingsView() {
-  const { holdings, trades, usdJpyRate } = usePortfolio();
+  const {
+    holdings,
+    trades,
+    dividends,
+    dividendForecasts,
+    usdJpyRate,
+    dataMode,
+  } = usePortfolio();
 
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
   const [accountFilter, setAccountFilter] = useState<"ALL" | AccountType>(
@@ -141,20 +152,39 @@ export function HoldingsView() {
     [enrichedAll, selectedId],
   );
 
-  const selectedTrades = useMemo(() => {
+  const selectedAllTrades = useMemo(() => {
     if (!selectedItem) return [];
     if (selectedItem.holding.market === "FUND") {
-      return trades
-        .filter((t) => t.name === selectedItem.holding.name)
-        .slice(0, 4);
+      return trades.filter((t) => t.name === selectedItem.holding.name);
     }
-    return trades
-      .filter(
-        (t) =>
-          t.symbol.toUpperCase() === selectedItem.holding.symbol.toUpperCase(),
-      )
-      .slice(0, 4);
+    return trades.filter(
+      (t) =>
+        t.symbol.toUpperCase() === selectedItem.holding.symbol.toUpperCase(),
+    );
   }, [selectedItem, trades]);
+
+  const selectedTrades = useMemo(
+    () => selectedAllTrades.slice(0, 4),
+    [selectedAllTrades],
+  );
+
+  const selectedDividendInfo = useMemo(() => {
+    if (!selectedItem) return null;
+    const key = getDividendSymbolKey(selectedItem.holding);
+    const forecast = dividendForecasts[key];
+    const estimate =
+      forecast && forecast.annualDividendPerShare > 0
+        ? estimateHoldingDividend(
+            selectedItem.holding,
+            forecast.annualDividendPerShare,
+            usdJpyRate,
+          )
+        : null;
+    const receivedJpy = dividends
+      .filter((d) => getDividendSymbolKey(d) === key)
+      .reduce((sum, d) => sum + d.netAmountJpy, 0);
+    return { forecast, estimate, receivedJpy };
+  }, [selectedItem, dividendForecasts, usdJpyRate, dividends]);
 
   const isTotalPositive = portfolioTotals.totalPnlJpy >= 0;
 
@@ -624,7 +654,7 @@ export function HoldingsView() {
           onClick={closeDetail}
         >
           <div
-            className="max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-2xl sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -706,6 +736,105 @@ export function HoldingsView() {
                 </div>
               </div>
             </div>
+
+            {/* Embedded Price Trend & Trade Timing Chart */}
+            <div className="mt-5 border-t border-hairline pt-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-ink-secondary">
+                  価格推移・売買タイミング
+                </h3>
+                <Link
+                  href={`/charts?symbol=${encodeURIComponent(
+                    getDividendSymbolKey(selectedItem.holding),
+                  )}`}
+                  className="text-xs font-semibold text-brand hover:underline"
+                >
+                  大きいチャートで見る →
+                </Link>
+              </div>
+              <StockPriceChart
+                key={selectedItem.holding.id}
+                symbol={selectedItem.holding.symbol}
+                name={selectedItem.holding.name}
+                market={selectedItem.holding.market}
+                currency={selectedItem.holding.currency}
+                currentPrice={selectedItem.holding.currentPrice}
+                avgCost={selectedItem.holding.avgCost}
+                updatedAt={selectedItem.holding.updatedAt}
+                trades={selectedAllTrades}
+                dataMode={dataMode}
+                compact
+              />
+            </div>
+
+            {/* Dividend Summary Section */}
+            {selectedDividendInfo && (
+              <div className="mt-5 border-t border-hairline pt-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink-secondary">
+                    配当情報
+                  </h3>
+                  <Link
+                    href="/dividends"
+                    className="text-xs font-semibold text-brand hover:underline"
+                  >
+                    配当管理で編集・確認 →
+                  </Link>
+                </div>
+                <div className="mt-2.5 grid grid-cols-3 gap-2.5 rounded-xl bg-subtle/60 p-3 text-xs">
+                  <div>
+                    <div className="text-[11px] text-ink-muted">
+                      年間予想（税引後）
+                    </div>
+                    <div className="tabular-nums mt-0.5 font-bold text-gain">
+                      {selectedDividendInfo.estimate
+                        ? formatJpy(selectedDividendInfo.estimate.annualNetJpy)
+                        : "未設定"}
+                    </div>
+                    {selectedDividendInfo.forecast && (
+                      <div className="mt-0.5 text-[10px] text-ink-muted">
+                        支払月:{" "}
+                        {formatPaymentMonths(
+                          selectedDividendInfo.forecast.paymentMonths,
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-ink-muted">
+                      取得利回り (YOC)
+                    </div>
+                    <div className="tabular-nums mt-0.5 font-bold text-ink">
+                      {selectedDividendInfo.estimate
+                        ? formatPercent(
+                            selectedDividendInfo.estimate.yieldOnCostNet,
+                            false,
+                          )
+                        : "—"}
+                    </div>
+                    {selectedDividendInfo.estimate && (
+                      <div className="tabular-nums mt-0.5 text-[10px] text-ink-muted">
+                        時価{" "}
+                        {formatPercent(
+                          selectedDividendInfo.estimate.yieldOnMarketNet,
+                          false,
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[11px] text-ink-muted">
+                      受取累計（実績）
+                    </div>
+                    <div className="tabular-nums mt-0.5 font-bold text-ink">
+                      {selectedDividendInfo.receivedJpy > 0
+                        ? formatJpy(selectedDividendInfo.receivedJpy)
+                        : "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
               <div className="flex justify-between py-2.5">

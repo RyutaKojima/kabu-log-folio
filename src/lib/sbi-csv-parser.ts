@@ -1,6 +1,7 @@
 import type {
   AccountType,
   Currency,
+  DividendRecord,
   Holding,
   HoldingsColumnMapping,
   Market,
@@ -66,6 +67,16 @@ export const SAMPLE_SBI_TRADES_CSV = `約定履歴照会
 2026/12/10,三菱商事,8058,東証,株式現物買,--,NISA(成),--,200,"2,745",0,0,2026/12/14,"549,000"
 2026/12/08,三菱UFJフィナンシャル・グループ,8306,東証,株式現物買,--,NISA(成長),--,100,"1,810",0,0,2026/12/10,"181,000"
 2026/12/05,トヨタ自動車,7203,東証,株式現物売,--,特定,申告分離,100,"2,960",0,5688,2026/12/09,"290,312"`;
+
+export const SAMPLE_SBI_DIVIDENDS_CSV = `配当金・分配金履歴
+照会期間,2026/01/01～2026/12/11
+
+入金日,商品,口座,銘柄,銘柄コード,受取通貨,数量,配当・分配金合計（税引前）,税額合計,受取金額（税引後）
+2026/12/11,株式,NISA(成長),三菱商事,8058,円,200,"10,000",0,"10,000"
+2026/12/09,株式,NISA(成長),三菱UFJフィナンシャル・グループ,8306,円,300,"9,600",0,"9,600"
+2026/12/04,株式,特定,任天堂,7974,円,100,"12,900","2,620","10,280"
+2026/11/28,株式,特定,トヨタ自動車,7203,円,400,"18,000","3,656","14,344"
+2026/09/30,米国株式,NISA(成長),Vanguard S&P 500 ETF,VOO,米ドル,10,"17.40","1.74","15.66"`;
 
 function toHalfWidth(str: string): string {
   return str
@@ -1608,5 +1619,286 @@ export function buildMaskedCsvStructureSummary(params: {
   }
 
   return lines.join("\n");
+}
+
+function buildDividendKey(
+  d: Pick<
+    DividendRecord,
+    "paymentDate" | "symbol" | "name" | "accountType" | "netAmount" | "currency"
+  >,
+): string {
+  const idPart = d.symbol ? d.symbol.toUpperCase() : d.name.trim();
+  return [
+    d.paymentDate,
+    idPart,
+    d.accountType,
+    d.currency,
+    Math.round(d.netAmount * 100),
+  ].join("|");
+}
+
+export function parseSbiDividendsCsv(
+  text: string,
+  encoding: string,
+  existingDividends: DividendRecord[],
+  usdJpyRate: number = DEFAULT_USD_JPY_RATE,
+  sourceLabel = "SBI証券 配当金CSV",
+): ParsedCsvResult<DividendRecord> {
+  const matrix = parseCsvMatrix(text);
+  const existingKeys = new Set(existingDividends.map(buildDividendKey));
+  const seenKeys = new Set<string>();
+
+  let headerRowIndex = -1;
+  let colDate = -1;
+  let colProduct = -1;
+  let colAccount = -1;
+  let colSymbol = -1;
+  let colName = -1;
+  let colCurrency = -1;
+  let colQty = -1;
+  let colGross = -1;
+  let colTax = -1;
+  let colNet = -1;
+  let colFx = -1;
+
+  for (let i = 0; i < matrix.length; i += 1) {
+    const normalized = matrix[i].map(normalizeHeaderToken);
+    const hasDate = normalized.some(
+      (h) =>
+        h.includes("入金日") ||
+        h.includes("受渡日") ||
+        h.includes("支払日") ||
+        h === "日付",
+    );
+    const hasAmount = normalized.some(
+      (h) =>
+        h.includes("受取金額") ||
+        h.includes("配当") ||
+        h.includes("分配金") ||
+        h.includes("入金額"),
+    );
+    const hasNameOrSymbol = normalized.some(
+      (h) => h.includes("銘柄") || h.includes("ファンド") || h.includes("コード"),
+    );
+
+    if (hasDate && hasAmount && hasNameOrSymbol) {
+      headerRowIndex = i;
+      normalized.forEach((h, idx) => {
+        if (
+          colDate === -1 &&
+          (h.includes("入金日") ||
+            h.includes("支払日") ||
+            h.includes("受渡日") ||
+            h === "日付")
+        ) {
+          colDate = idx;
+        } else if (colProduct === -1 && (h === "商品" || h.includes("商品区分"))) {
+          colProduct = idx;
+        } else if (
+          colAccount === -1 &&
+          (h.includes("口座") || h.includes("預り"))
+        ) {
+          colAccount = idx;
+        } else if (
+          colSymbol === -1 &&
+          (h.includes("銘柄コード") || h === "コード" || h === "ティッカー")
+        ) {
+          colSymbol = idx;
+        } else if (
+          colName === -1 &&
+          (h === "銘柄" || h.includes("銘柄名") || h.includes("ファンド"))
+        ) {
+          colName = idx;
+        } else if (
+          colCurrency === -1 &&
+          (h.includes("通貨") || h === "currency")
+        ) {
+          colCurrency = idx;
+        } else if (colQty === -1 && (h.includes("数量") || h.includes("株数"))) {
+          colQty = idx;
+        } else if (
+          colGross === -1 &&
+          (h.includes("税引前") || h.includes("配当分配金合計") || h === "配当金")
+        ) {
+          colGross = idx;
+        } else if (colTax === -1 && h.includes("税額")) {
+          colTax = idx;
+        } else if (
+          colNet === -1 &&
+          (h.includes("税引後") || h.includes("受取金額") || h.includes("入金額"))
+        ) {
+          colNet = idx;
+        } else if (colFx === -1 && (h.includes("為替") || h.includes("レート"))) {
+          colFx = idx;
+        }
+      });
+      break;
+    }
+  }
+
+  if (headerRowIndex === -1) {
+    return {
+      kind: "SBI_DIVIDENDS",
+      encoding,
+      detectedFormat: "配当金ヘッダー未検出",
+      rows: [
+        {
+          rowNumber: 1,
+          status: "error",
+          reason:
+            "配当金CSVのヘッダー行（入金日・銘柄・受取金額など）を検出できませんでした。",
+          rawSummary: matrix[0]?.join(" / ") || "(空ファイル)",
+        },
+      ],
+      validCount: 0,
+      duplicateCount: 0,
+      errorCount: 1,
+      rawMatrixPreview: matrix.slice(0, 12),
+    };
+  }
+
+  const rows: ParsedCsvRow<DividendRecord>[] = [];
+  let validCount = 0;
+  let duplicateCount = 0;
+  let errorCount = 0;
+
+  for (let i = headerRowIndex + 1; i < matrix.length; i += 1) {
+    const cols = matrix[i];
+    const nonEmpty = cols.filter((c) => c.trim() !== "");
+    if (nonEmpty.length === 0) continue;
+
+    const firstCell = toHalfWidth(cols[0] ?? "").trim();
+    if (/^(合計|小計|総計|計)/.test(firstCell)) continue;
+
+    const rawSummary = nonEmpty.slice(0, 5).join(" / ");
+    const paymentDate = normalizeDate(colDate >= 0 ? cols[colDate] : undefined);
+    if (!paymentDate) {
+      errorCount += 1;
+      rows.push({
+        rowNumber: i + 1,
+        status: "error",
+        reason: "入金日を解釈できませんでした",
+        rawSummary,
+      });
+      continue;
+    }
+
+    const rawSymbol = colSymbol >= 0 ? cols[colSymbol] : undefined;
+    const rawName = colName >= 0 ? cols[colName] : undefined;
+    const extracted =
+      rawSymbol && rawName
+        ? extractSymbolAndName(rawSymbol, rawName)
+        : extractSymbolAndName(rawName ?? rawSymbol);
+
+    const productStr = toHalfWidth(colProduct >= 0 ? (cols[colProduct] ?? "") : "");
+    const currencyRaw = colCurrency >= 0 ? cols[colCurrency] : undefined;
+    const isFund =
+      productStr.includes("投信") || productStr.includes("ファンド");
+
+    let market: Market;
+    let currency: Currency;
+    if (isFund) {
+      market = "FUND";
+      currency = "JPY";
+    } else {
+      const detected = detectMarketAndCurrency(
+        extracted.symbol,
+        productStr,
+        currencyRaw,
+      );
+      market = detected.market;
+      currency = detected.currency;
+    }
+
+    const accountType = normalizeAccountType(
+      colAccount >= 0 ? cols[colAccount] : undefined,
+    );
+    const quantity = colQty >= 0 ? (parseNumber(cols[colQty]) ?? undefined) : undefined;
+
+    const parsedGross = colGross >= 0 ? parseNumber(cols[colGross]) : null;
+    const parsedTax = colTax >= 0 ? parseNumber(cols[colTax]) : null;
+    const parsedNet = colNet >= 0 ? parseNumber(cols[colNet]) : null;
+    const parsedFx = colFx >= 0 ? parseNumber(cols[colFx]) : null;
+
+    let netAmount = parsedNet;
+    let grossAmount = parsedGross;
+    let tax = parsedTax ?? 0;
+
+    if (netAmount === null && grossAmount !== null) {
+      netAmount = Math.max(0, grossAmount - tax);
+    }
+    if (grossAmount === null && netAmount !== null) {
+      grossAmount = netAmount + tax;
+    }
+    if (parsedTax === null && grossAmount !== null && netAmount !== null) {
+      tax = Math.max(0, Number((grossAmount - netAmount).toFixed(4)));
+    }
+
+    if (netAmount === null || grossAmount === null || netAmount < 0) {
+      errorCount += 1;
+      rows.push({
+        rowNumber: i + 1,
+        status: "error",
+        reason: "受取金額または税引前金額を読み取れませんでした",
+        rawSummary,
+      });
+      continue;
+    }
+
+    const fxRate =
+      currency === "USD" ? (parsedFx && parsedFx > 0 ? parsedFx : usdJpyRate) : undefined;
+    const netAmountJpy =
+      currency === "USD" ? Math.round(netAmount * (fxRate ?? usdJpyRate)) : Math.round(netAmount);
+
+    const record: DividendRecord = {
+      id: `div-csv-${paymentDate.replace(/-/g, "")}-${i + 1}-${Math.random().toString(36).slice(2, 6)}`,
+      paymentDate,
+      symbol: market === "FUND" ? "" : extracted.symbol,
+      name: extracted.name || extracted.symbol,
+      market,
+      currency,
+      accountType,
+      quantity,
+      grossAmount,
+      tax,
+      netAmount,
+      fxRate,
+      netAmountJpy,
+      source: sourceLabel,
+    };
+
+    const dupKey = buildDividendKey(record);
+    if (existingKeys.has(dupKey) || seenKeys.has(dupKey)) {
+      duplicateCount += 1;
+      rows.push({
+        rowNumber: i + 1,
+        status: "duplicate",
+        reason: "同一の配当受取記録が既に存在するためスキップ",
+        data: record,
+        rawSummary,
+      });
+      continue;
+    }
+
+    seenKeys.add(dupKey);
+    validCount += 1;
+    rows.push({
+      rowNumber: i + 1,
+      status: "valid",
+      data: record,
+      rawSummary,
+    });
+  }
+
+  return {
+    kind: "SBI_DIVIDENDS",
+    encoding,
+    detectedFormat: "SBI証券 配当金・分配金履歴CSV",
+    rows,
+    validCount,
+    duplicateCount,
+    errorCount,
+    rawMatrixPreview: matrix.slice(0, 12),
+  };
 }
 

@@ -11,7 +11,7 @@ export type AccountType =
 
 export type TradeSide = "BUY" | "SELL";
 
-export type CsvImportKind = "SBI_TRADES" | "SBI_HOLDINGS";
+export type CsvImportKind = "SBI_TRADES" | "SBI_HOLDINGS" | "SBI_DIVIDENDS";
 
 export type DataMode = "sample" | "real" | "empty";
 
@@ -50,6 +50,55 @@ export interface Trade {
   realizedPnlJpy?: number;
   source: string;
   memo?: string;
+}
+
+export interface DividendForecast {
+  symbol: string; // Stock code / ticker (or normalized fund name for FUND)
+  annualDividendPerShare: number; // Native currency (per share, or per 10,000 units for FUND)
+  currency: Currency;
+  paymentMonths: number[]; // 1..12, e.g. [6, 12] or [3, 6, 9, 12]
+  note?: string;
+  updatedAt: string; // YYYY-MM-DD
+}
+
+export interface DividendRecord {
+  id: string;
+  paymentDate: string; // YYYY-MM-DD
+  symbol: string;
+  name: string;
+  market: Market;
+  currency: Currency;
+  accountType: AccountType;
+  quantity?: number;
+  grossAmount: number; // Native currency (before tax)
+  tax: number; // Native currency
+  netAmount: number; // Native currency (after tax)
+  fxRate?: number; // USD -> JPY when currency === "USD"
+  netAmountJpy: number; // JPY after tax
+  source: string;
+  memo?: string;
+}
+
+export type PriceHistoryRange = "3m" | "6m" | "1y" | "3y" | "all";
+
+export interface PricePoint {
+  date: string; // YYYY-MM-DD
+  close: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  volume?: number;
+}
+
+export interface PriceHistoryResponse {
+  symbol: string;
+  market: Market;
+  currency: Currency;
+  range: PriceHistoryRange;
+  source: "yahoo" | "simulated" | "trades_only";
+  sourceLabel: string;
+  points: PricePoint[];
+  note?: string;
 }
 
 export interface ImportHistoryItem {

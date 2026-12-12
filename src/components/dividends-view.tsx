@@ -1,0 +1,1563 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useMemo, useState } from "react";
+import {
+  ACCOUNT_LABELS,
+  MARKET_LABELS,
+  estimateHoldingDividend,
+  evaluateHolding,
+  formatCurrency,
+  formatDateJP,
+  formatJpy,
+  formatPaymentMonths,
+  formatPercent,
+  formatQuantity,
+  getDividendSymbolKey,
+  getEstimatedDividendTaxRate,
+  isNisaAccount,
+} from "@/lib/format";
+import { usePortfolio } from "@/lib/portfolio-context";
+import type {
+  AccountType,
+  Currency,
+  DividendForecast,
+  DividendRecord,
+  Holding,
+  Market,
+} from "@/lib/types";
+import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+
+type ActiveTab = "forecast" | "history";
+type ChartMode = "forecast" | "actual";
+type TaxDisplayMode = "net" | "gross";
+
+interface ForecastRow {
+  holding: Holding;
+  symbolKey: string;
+  forecast?: DividendForecast;
+  annualPerShare: number;
+  paymentMonths: number[];
+  annualGrossJpy: number;
+  annualNetJpy: number;
+  annualGrossNative: number;
+  annualNetNative: number;
+  yieldOnCostGross: number;
+  yieldOnCostNet: number;
+  yieldOnMarketGross: number;
+  yieldOnMarketNet: number;
+  taxRate: number;
+  actualTotalJpy: number;
+}
+
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+const MONTH_PRESETS: { label: string; months: number[] }[] = [
+  { label: "6月・12月（日本株3月決算）", months: [6, 12] },
+  { label: "3・6・9・12月（米国株/ETF）", months: [3, 6, 9, 12] },
+  { label: "2・5・8・11月", months: [2, 5, 8, 11] },
+  { label: "1・4・7・10月", months: [1, 4, 7, 10] },
+];
+
+export function DividendsView() {
+  const {
+    holdings,
+    dividends,
+    dividendForecasts,
+    usdJpyRate,
+    upsertDividendForecast,
+    deleteDividendForecast,
+    addDividend,
+    deleteDividend,
+  } = usePortfolio();
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("forecast");
+  const [chartMode, setChartMode] = useState<ChartMode>("forecast");
+  const [taxMode, setTaxMode] = useState<TaxDisplayMode>("net");
+  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
+
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    for (const d of dividends) {
+      const y = d.paymentDate.slice(0, 4);
+      if (/^\d{4}$/.test(y)) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [dividends]);
+
+  const [selectedYear, setSelectedYear] = useState<string>(
+    () => availableYears[0] ?? "ALL",
+  );
+
+  const effectiveYear =
+    selectedYear === "ALL" || availableYears.includes(selectedYear)
+      ? selectedYear
+      : (availableYears[0] ?? "ALL");
+
+  // Edit forecast modal state
+  const [editingTarget, setEditingTarget] = useState<{
+    symbolKey: string;
+    name: string;
+    market: Market;
+    currency: Currency;
+  } | null>(null);
+  const [forecastPerShareDraft, setForecastPerShareDraft] = useState("");
+  const [forecastMonthsDraft, setForecastMonthsDraft] = useState<number[]>([]);
+  const [forecastNoteDraft, setForecastNoteDraft] = useState("");
+
+  // Add dividend record modal state
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [newPaymentDate, setNewPaymentDate] = useState("");
+  const [newHoldingId, setNewHoldingId] = useState<string>("");
+  const [newSymbol, setNewSymbol] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newMarket, setNewMarket] = useState<Market>("JP");
+  const [newCurrency, setNewCurrency] = useState<Currency>("JPY");
+  const [newAccountType, setNewAccountType] =
+    useState<AccountType>("SPECIFIC");
+  const [newQuantity, setNewQuantity] = useState("");
+  const [newGrossAmount, setNewGrossAmount] = useState("");
+  const [newTaxAmount, setNewTaxAmount] = useState("");
+  const [newFxRate, setNewFxRate] = useState(() => usdJpyRate.toFixed(2));
+  const [newMemo, setNewMemo] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const closeActiveModal = useCallback(() => {
+    setEditingTarget(null);
+    setShowAddModal(false);
+  }, []);
+  useBodyScrollLock(editingTarget !== null || showAddModal, closeActiveModal);
+
+  // Actual received totals by symbolKey
+  const actualBySymbolKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of dividends) {
+      const key = getDividendSymbolKey(d);
+      map.set(key, (map.get(key) ?? 0) + d.netAmountJpy);
+    }
+    return map;
+  }, [dividends]);
+
+  // Enriched holding forecast rows
+  const forecastRows = useMemo<ForecastRow[]>(() => {
+    return holdings
+      .map((holding) => {
+        const symbolKey = getDividendSymbolKey(holding);
+        const forecast = dividendForecasts[symbolKey];
+        const annualPerShare = forecast?.annualDividendPerShare ?? 0;
+        const paymentMonths = forecast?.paymentMonths ?? [];
+        const est = estimateHoldingDividend(holding, annualPerShare, usdJpyRate);
+        return {
+          holding,
+          symbolKey,
+          forecast,
+          annualPerShare,
+          paymentMonths,
+          annualGrossJpy: est.annualGrossJpy,
+          annualNetJpy: est.annualNetJpy,
+          annualGrossNative: est.annualGrossNative,
+          annualNetNative: est.annualNetNative,
+          yieldOnCostGross: est.yieldOnCostGross,
+          yieldOnCostNet: est.yieldOnCostNet,
+          yieldOnMarketGross: est.yieldOnMarketGross,
+          yieldOnMarketNet: est.yieldOnMarketNet,
+          taxRate: est.taxRate,
+          actualTotalJpy: actualBySymbolKey.get(symbolKey) ?? 0,
+        };
+      })
+      .sort((a, b) => b.annualNetJpy - a.annualNetJpy);
+  }, [holdings, dividendForecasts, usdJpyRate, actualBySymbolKey]);
+
+  // Portfolio-wide dividend KPIs
+  const kpis = useMemo(() => {
+    let annualGrossJpy = 0;
+    let annualNetJpy = 0;
+    let totalCostJpy = 0;
+    let totalMarketJpy = 0;
+    let configuredCount = 0;
+
+    for (const row of forecastRows) {
+      annualGrossJpy += row.annualGrossJpy;
+      annualNetJpy += row.annualNetJpy;
+      const val = evaluateHolding(row.holding, usdJpyRate);
+      totalCostJpy += val.costJpy;
+      totalMarketJpy += val.marketValueJpy;
+      if (row.annualPerShare > 0) configuredCount += 1;
+    }
+
+    const totalActualAllJpy = dividends.reduce(
+      (sum, d) => sum + d.netAmountJpy,
+      0,
+    );
+    const latestYear = availableYears[0];
+    const latestYearActualJpy = latestYear
+      ? dividends
+          .filter((d) => d.paymentDate.startsWith(latestYear))
+          .reduce((sum, d) => sum + d.netAmountJpy, 0)
+      : 0;
+
+    return {
+      annualGrossJpy,
+      annualNetJpy,
+      monthlyNetJpy: annualNetJpy / 12,
+      monthlyGrossJpy: annualGrossJpy / 12,
+      yocNet: totalCostJpy > 0 ? annualNetJpy / totalCostJpy : 0,
+      yocGross: totalCostJpy > 0 ? annualGrossJpy / totalCostJpy : 0,
+      marketYieldNet: totalMarketJpy > 0 ? annualNetJpy / totalMarketJpy : 0,
+      marketYieldGross:
+        totalMarketJpy > 0 ? annualGrossJpy / totalMarketJpy : 0,
+      configuredCount,
+      totalActualAllJpy,
+      latestYear,
+      latestYearActualJpy,
+    };
+  }, [forecastRows, usdJpyRate, dividends, availableYears]);
+
+  // Monthly breakdown for chart (1..12)
+  const monthlyData = useMemo(() => {
+    const buckets: {
+      month: number;
+      amountJpy: number;
+      items: {
+        key: string;
+        symbol: string;
+        name: string;
+        accountType: AccountType;
+        amountJpy: number;
+      }[];
+    }[] = MONTHS.map((month) => ({ month, amountJpy: 0, items: [] }));
+
+    if (chartMode === "forecast") {
+      for (const row of forecastRows) {
+        const annual =
+          taxMode === "net" ? row.annualNetJpy : row.annualGrossJpy;
+        if (annual <= 0 || row.paymentMonths.length === 0) continue;
+        const perPayment = annual / row.paymentMonths.length;
+        for (const m of row.paymentMonths) {
+          if (m < 1 || m > 12) continue;
+          const bucket = buckets[m - 1];
+          bucket.amountJpy += perPayment;
+          bucket.items.push({
+            key: `${row.holding.id}-${m}`,
+            symbol: row.holding.symbol || "投信",
+            name: row.holding.name,
+            accountType: row.holding.accountType,
+            amountJpy: perPayment,
+          });
+        }
+      }
+    } else {
+      for (const d of dividends) {
+        if (
+          effectiveYear !== "ALL" &&
+          !d.paymentDate.startsWith(effectiveYear)
+        ) {
+          continue;
+        }
+        const monthNum = Number(d.paymentDate.slice(5, 7));
+        if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) {
+          continue;
+        }
+        const bucket = buckets[monthNum - 1];
+        bucket.amountJpy += d.netAmountJpy;
+        bucket.items.push({
+          key: d.id,
+          symbol: d.symbol || "投信",
+          name: d.name,
+          accountType: d.accountType,
+          amountJpy: d.netAmountJpy,
+        });
+      }
+    }
+
+    for (const b of buckets) {
+      b.items.sort((aItem, bItem) => bItem.amountJpy - aItem.amountJpy);
+    }
+
+    const maxAmount = Math.max(...buckets.map((b) => b.amountJpy), 0);
+    const totalAmount = buckets.reduce((sum, b) => sum + b.amountJpy, 0);
+    return { buckets, maxAmount, totalAmount };
+  }, [chartMode, forecastRows, taxMode, dividends, effectiveYear]);
+
+  // Filtered forecast rows
+  const filteredForecastRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return forecastRows.filter((row) => {
+      if (marketFilter !== "ALL" && row.holding.market !== marketFilter) {
+        return false;
+      }
+      if (q) {
+        const hay =
+          `${row.holding.symbol} ${row.holding.name} ${row.forecast?.note ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [forecastRows, marketFilter, query]);
+
+  // Filtered actual history rows
+  const filteredDividends = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return dividends
+      .filter((d) => {
+        if (
+          effectiveYear !== "ALL" &&
+          !d.paymentDate.startsWith(effectiveYear)
+        ) {
+          return false;
+        }
+        if (marketFilter !== "ALL" && d.market !== marketFilter) {
+          return false;
+        }
+        if (q) {
+          const hay =
+            `${d.symbol} ${d.name} ${d.memo ?? ""} ${d.source}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+  }, [dividends, effectiveYear, marketFilter, query]);
+
+  const filteredActualTotalJpy = useMemo(
+    () => filteredDividends.reduce((sum, d) => sum + d.netAmountJpy, 0),
+    [filteredDividends],
+  );
+
+  // Open forecast editor
+  const openEditForecast = (row: ForecastRow) => {
+    setEditingTarget({
+      symbolKey: row.symbolKey,
+      name: row.holding.name,
+      market: row.holding.market,
+      currency: row.holding.currency,
+    });
+    setForecastPerShareDraft(
+      row.annualPerShare > 0 ? String(row.annualPerShare) : "",
+    );
+    setForecastMonthsDraft(
+      row.paymentMonths.length > 0
+        ? [...row.paymentMonths]
+        : row.holding.market === "US"
+          ? [3, 6, 9, 12]
+          : [6, 12],
+    );
+    setForecastNoteDraft(row.forecast?.note ?? "");
+  };
+
+  const toggleDraftMonth = (m: number) => {
+    setForecastMonthsDraft((prev) =>
+      prev.includes(m)
+        ? prev.filter((item) => item !== m)
+        : [...prev, m].sort((a, b) => a - b),
+    );
+  };
+
+  const handleSaveForecast = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTarget) return;
+    const perShare = Number(forecastPerShareDraft);
+    if (!Number.isFinite(perShare) || perShare < 0) return;
+
+    if (perShare === 0) {
+      deleteDividendForecast(editingTarget.symbolKey);
+    } else {
+      upsertDividendForecast({
+        symbol: editingTarget.symbolKey,
+        annualDividendPerShare: perShare,
+        currency: editingTarget.currency,
+        paymentMonths:
+          forecastMonthsDraft.length > 0 ? forecastMonthsDraft : [6, 12],
+        note: forecastNoteDraft.trim() || undefined,
+        updatedAt: new Date().toISOString().slice(0, 10),
+      });
+    }
+    setEditingTarget(null);
+  };
+
+  // Open add dividend modal
+  const openAddDividendModal = () => {
+    setFormError(null);
+    setNewPaymentDate(new Date().toISOString().slice(0, 10));
+    setNewHoldingId("");
+    setNewSymbol("");
+    setNewName("");
+    setNewMarket("JP");
+    setNewCurrency("JPY");
+    setNewAccountType("SPECIFIC");
+    setNewQuantity("");
+    setNewGrossAmount("");
+    setNewTaxAmount("");
+    setNewFxRate(usdJpyRate.toFixed(2));
+    setNewMemo("");
+    setShowAddModal(true);
+  };
+
+  const handleSelectHoldingForDividend = (holdingId: string) => {
+    setNewHoldingId(holdingId);
+    const found = holdings.find((h) => h.id === holdingId);
+    if (!found) return;
+    setNewSymbol(found.symbol);
+    setNewName(found.name);
+    setNewMarket(found.market);
+    setNewCurrency(found.currency);
+    setNewAccountType(found.accountType);
+    setNewQuantity(String(found.quantity));
+    const fc = dividendForecasts[getDividendSymbolKey(found)];
+    if (fc && fc.annualDividendPerShare > 0 && fc.paymentMonths.length > 0) {
+      const unitDivisor =
+        found.priceUnit ?? (found.market === "FUND" ? 10000 : 1);
+      const estGross =
+        ((fc.annualDividendPerShare * found.quantity) / unitDivisor) /
+        fc.paymentMonths.length;
+      const taxRate = getEstimatedDividendTaxRate(
+        found.market,
+        found.accountType,
+      );
+      const estTax = estGross * taxRate;
+      const decimals = found.currency === "USD" ? 2 : 0;
+      setNewGrossAmount(estGross.toFixed(decimals));
+      setNewTaxAmount(estTax.toFixed(decimals));
+    }
+  };
+
+  const handleAutoCalcTax = () => {
+    const gross = Number(newGrossAmount);
+    if (!Number.isFinite(gross) || gross <= 0) return;
+    const taxRate = getEstimatedDividendTaxRate(newMarket, newAccountType);
+    const decimals = newCurrency === "USD" ? 2 : 0;
+    setNewTaxAmount((gross * taxRate).toFixed(decimals));
+  };
+
+  const handleCreateDividend = (e: React.FormEvent) => {
+    e.preventDefault();
+    const gross = Number(newGrossAmount);
+    const tax = newTaxAmount.trim() === "" ? 0 : Number(newTaxAmount);
+    if (!newPaymentDate) {
+      setFormError("入金日を入力してください。");
+      return;
+    }
+    if (!newName.trim() && !newSymbol.trim()) {
+      setFormError("銘柄名または銘柄コードを入力してください。");
+      return;
+    }
+    if (!Number.isFinite(gross) || gross <= 0) {
+      setFormError("税引前金額には正の数値を入力してください。");
+      return;
+    }
+    if (!Number.isFinite(tax) || tax < 0 || tax > gross) {
+      setFormError("税額は0以上かつ税引前金額以下で入力してください。");
+      return;
+    }
+    const netAmount = Number((gross - tax).toFixed(4));
+    const fx =
+      newCurrency === "USD"
+        ? Number(newFxRate) > 0
+          ? Number(newFxRate)
+          : usdJpyRate
+        : undefined;
+    const netAmountJpy =
+      newCurrency === "USD"
+        ? Math.round(netAmount * (fx ?? usdJpyRate))
+        : Math.round(netAmount);
+    const qty = Number(newQuantity);
+
+    const record: DividendRecord = {
+      id: `div-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      paymentDate: newPaymentDate,
+      symbol: newMarket === "FUND" ? "" : newSymbol.trim().toUpperCase(),
+      name: newName.trim() || newSymbol.trim().toUpperCase(),
+      market: newMarket,
+      currency: newCurrency,
+      accountType: newAccountType,
+      quantity: Number.isFinite(qty) && qty > 0 ? qty : undefined,
+      grossAmount: gross,
+      tax,
+      netAmount,
+      fxRate: fx,
+      netAmountJpy,
+      source: "手動登録",
+      memo: newMemo.trim() || undefined,
+    };
+
+    addDividend(record);
+    setShowAddModal(false);
+  };
+
+  const selectedMonthBucket =
+    selectedMonth !== null ? monthlyData.buckets[selectedMonth - 1] : null;
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-ink sm:text-2xl">
+            配当管理
+          </h1>
+          <p className="mt-1 text-sm text-ink-secondary">
+            保有銘柄の年間予想配当・月別カレンダーと、配当金・分配金の受取実績を確認できます。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            id="open-add-dividend"
+            onClick={openAddDividendModal}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-brand-hover"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              className="h-4 w-4"
+              aria-hidden="true"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            配当受取を登録
+          </button>
+          <Link
+            id="dividends-go-import"
+            href="/import?kind=SBI_DIVIDENDS"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3.5 py-2 text-sm font-semibold text-ink-secondary shadow-2xs transition-colors hover:bg-subtle hover:text-ink"
+          >
+            配当CSV取込
+          </Link>
+        </div>
+      </div>
+
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-muted">
+            <span className="truncate">年間予想配当（税引後）</span>
+            <span className="shrink-0 whitespace-nowrap rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-semibold text-brand">
+              {kpis.configuredCount}/{holdings.length}銘柄
+            </span>
+          </div>
+          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
+            {formatJpy(kpis.annualNetJpy)}
+          </div>
+          <div className="tabular-nums mt-1 text-xs text-ink-secondary">
+            税引前 {formatJpy(kpis.annualGrossJpy)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
+          <div className="text-xs font-medium text-ink-muted">
+            予想配当利回り（税引後）
+          </div>
+          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-gain">
+            {formatPercent(kpis.yocNet, false)}
+            <span className="ml-1.5 text-xs font-medium text-ink-muted">
+              YOC
+            </span>
+          </div>
+          <div className="tabular-nums mt-1 text-xs text-ink-secondary">
+            時価ベース {formatPercent(kpis.marketYieldNet, false)}（税引前{" "}
+            {formatPercent(kpis.yocGross, false)}）
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
+          <div className="text-xs font-medium text-ink-muted">
+            月平均の予想配当（税引後）
+          </div>
+          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
+            {formatJpy(kpis.monthlyNetJpy)}
+            <span className="ml-1 text-xs font-medium text-ink-muted">/月</span>
+          </div>
+          <div className="tabular-nums mt-1 text-xs text-ink-secondary">
+            税引前 {formatJpy(kpis.monthlyGrossJpy)}/月
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
+            <span>受取配当累計（実績）</span>
+            <span className="text-[11px]">{dividends.length}件</span>
+          </div>
+          <div className="tabular-nums mt-2 text-2xl font-bold tracking-tight text-ink">
+            {formatJpy(kpis.totalActualAllJpy)}
+          </div>
+          <div className="tabular-nums mt-1 text-xs text-ink-secondary">
+            {kpis.latestYear
+              ? `${kpis.latestYear}年計 ${formatJpy(kpis.latestYearActualJpy)}`
+              : "まだ受取履歴がありません"}
+          </div>
+        </div>
+      </div>
+
+      {/* Monthly Bar Chart Card */}
+      <section className="rounded-xl border border-hairline bg-card p-4 shadow-2xs sm:p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-ink sm:text-base">
+              月別配当カレンダー
+            </h2>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              月をクリックすると、その月の銘柄別内訳を確認できます。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
+              <button
+                type="button"
+                id="chart-mode-forecast"
+                onClick={() => {
+                  setChartMode("forecast");
+                  setSelectedMonth(null);
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                  chartMode === "forecast"
+                    ? "bg-card text-brand shadow-2xs"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                年間予想
+              </button>
+              <button
+                type="button"
+                id="chart-mode-actual"
+                onClick={() => {
+                  setChartMode("actual");
+                  setSelectedMonth(null);
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                  chartMode === "actual"
+                    ? "bg-card text-brand shadow-2xs"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                受取実績
+              </button>
+            </div>
+
+            {chartMode === "forecast" ? (
+              <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTaxMode("net")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    taxMode === "net"
+                      ? "bg-card text-ink shadow-2xs"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  税引後
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTaxMode("gross")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    taxMode === "gross"
+                      ? "bg-card text-ink shadow-2xs"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  税引前
+                </button>
+              </div>
+            ) : (
+              <select
+                aria-label="対象年"
+                value={effectiveYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="rounded-lg border border-hairline bg-card px-2.5 py-1 text-xs font-semibold text-ink focus:border-brand focus:outline-none"
+              >
+                <option value="ALL">全期間</option>
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}年
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {/* 12-Month Bars */}
+        <div className="mt-5">
+          <div className="grid grid-cols-12 items-end gap-1.5 sm:gap-2.5">
+            {monthlyData.buckets.map((bucket) => {
+              const heightPct =
+                monthlyData.maxAmount > 0
+                  ? Math.max(
+                      bucket.amountJpy > 0 ? 8 : 0,
+                      Math.round(
+                        (bucket.amountJpy / monthlyData.maxAmount) * 100,
+                      ),
+                    )
+                  : 0;
+              const isSelected = selectedMonth === bucket.month;
+              return (
+                <button
+                  key={bucket.month}
+                  type="button"
+                  onClick={() =>
+                    setSelectedMonth((prev) =>
+                      prev === bucket.month ? null : bucket.month,
+                    )
+                  }
+                  className={`group flex flex-col items-center rounded-lg px-0.5 py-1.5 transition-colors ${
+                    isSelected
+                      ? "bg-brand-soft ring-1 ring-brand/30"
+                      : "hover:bg-subtle/80"
+                  }`}
+                  title={`${bucket.month}月: ${formatJpy(bucket.amountJpy)}`}
+                >
+                  <span className="tabular-nums mb-1.5 hidden text-[10px] font-medium text-ink-secondary sm:block">
+                    {bucket.amountJpy > 0
+                      ? bucket.amountJpy >= 10000
+                        ? `${(bucket.amountJpy / 10000).toFixed(1)}万`
+                        : `${Math.round(bucket.amountJpy).toLocaleString()}`
+                      : "—"}
+                  </span>
+                  <div className="flex h-28 w-full items-end justify-center sm:h-36">
+                    <div
+                      className={`w-full max-w-[30px] rounded-t-md transition-all ${
+                        bucket.amountJpy === 0
+                          ? "h-0.5 bg-hairline"
+                          : isSelected
+                            ? "bg-brand"
+                            : chartMode === "forecast"
+                              ? "bg-brand/80 group-hover:bg-brand"
+                              : "bg-gain/80 group-hover:bg-gain"
+                      }`}
+                      style={
+                        bucket.amountJpy > 0
+                          ? { height: `${heightPct}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                  <span
+                    className={`tabular-nums mt-1.5 text-[11px] font-medium ${
+                      isSelected ? "font-bold text-brand" : "text-ink-muted"
+                    }`}
+                  >
+                    {bucket.month}月
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-xs text-ink-secondary">
+            <span>
+              {chartMode === "forecast"
+                ? `年間予想合計（${taxMode === "net" ? "税引後概算" : "税引前"}）`
+                : `対象期間合計（${effectiveYear === "ALL" ? "全期間" : `${effectiveYear}年`}・税引後）`}
+            </span>
+            <span className="tabular-nums font-bold text-ink">
+              {formatJpy(monthlyData.totalAmount)}
+            </span>
+          </div>
+
+          {/* Selected Month Breakdown */}
+          {selectedMonthBucket && (
+            <div className="mt-3 rounded-xl border border-hairline bg-subtle/60 p-3.5">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-ink">
+                  {selectedMonthBucket.month}月の内訳（
+                  {formatJpy(selectedMonthBucket.amountJpy)}）
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth(null)}
+                  className="text-xs font-medium text-ink-muted hover:text-ink"
+                >
+                  閉じる
+                </button>
+              </div>
+              {selectedMonthBucket.items.length === 0 ? (
+                <p className="mt-2 text-xs text-ink-muted">
+                  この月の配当予定・受取記録はありません。
+                </p>
+              ) : (
+                <ul className="mt-2.5 divide-y divide-hairline">
+                  {selectedMonthBucket.items.map((item) => (
+                    <li
+                      key={item.key}
+                      className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="font-mono font-bold text-brand">
+                          {item.symbol}
+                        </span>
+                        <span className="truncate text-ink">{item.name}</span>
+                        <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                          {ACCOUNT_LABELS[item.accountType]}
+                        </span>
+                      </div>
+                      <span className="tabular-nums shrink-0 font-semibold text-ink">
+                        {formatJpy(item.amountJpy)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Main Content Tabs & Filters */}
+      <section className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="inline-flex rounded-lg border border-hairline bg-card p-1 shadow-2xs">
+            <button
+              type="button"
+              id="tab-dividend-forecast"
+              onClick={() => setActiveTab("forecast")}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                activeTab === "forecast"
+                  ? "bg-brand text-white"
+                  : "text-ink-secondary hover:text-ink"
+              }`}
+            >
+              保有銘柄の予想配当 ({holdings.length})
+            </button>
+            <button
+              type="button"
+              id="tab-dividend-history"
+              onClick={() => setActiveTab("history")}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                activeTab === "history"
+                  ? "bg-brand text-white"
+                  : "text-ink-secondary hover:text-ink"
+              }`}
+            >
+              受取履歴 ({dividends.length})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="市場フィルタ"
+              value={marketFilter}
+              onChange={(e) =>
+                setMarketFilter(e.target.value as "ALL" | Market)
+              }
+              className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none"
+            >
+              <option value="ALL">すべての市場</option>
+              <option value="JP">日本株</option>
+              <option value="US">米国株</option>
+              <option value="FUND">投資信託</option>
+            </select>
+            {activeTab === "history" && (
+              <select
+                aria-label="年フィルタ"
+                value={effectiveYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none"
+              >
+                <option value="ALL">すべての年</option>
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}年
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="コード・銘柄名で検索..."
+              className="w-48 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none sm:w-56"
+            />
+          </div>
+        </div>
+
+        {/* Tab 1: Holding Dividend Forecasts */}
+        {activeTab === "forecast" ? (
+          filteredForecastRows.length === 0 ? (
+            <div className="rounded-xl border border-hairline bg-card p-10 text-center">
+              <p className="text-sm font-medium text-ink">
+                該当する保有銘柄がありません。
+              </p>
+              <p className="mt-1 text-xs text-ink-muted">
+                CSVインポートで保有銘柄を取り込むと、銘柄ごとの予想配当と利回りを設定できます。
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-hairline bg-card shadow-2xs">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[740px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-hairline bg-subtle/70 text-[11px] font-semibold text-ink-muted">
+                      <th className="px-4 py-3">銘柄 / 口座</th>
+                      <th className="px-3 py-3 text-right">保有数</th>
+                      <th className="px-3 py-3 text-right">1株年間予想配当</th>
+                      <th className="px-3 py-3">支払月</th>
+                      <th className="px-3 py-3 text-right">
+                        年間予想（税引後）
+                      </th>
+                      <th className="px-3 py-3 text-right">利回り (YOC)</th>
+                      <th className="px-3 py-3 text-right">受取累計</th>
+                      <th className="px-4 py-3 text-right">設定</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-hairline">
+                    {filteredForecastRows.map((row) => (
+                      <tr
+                        key={row.holding.id}
+                        className="transition-colors hover:bg-subtle/40"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5">
+                            {row.holding.market !== "FUND" && (
+                              <span className="font-mono text-xs font-bold text-brand">
+                                {row.holding.symbol}
+                              </span>
+                            )}
+                            <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">
+                              {ACCOUNT_LABELS[row.holding.accountType]}
+                            </span>
+                            {isNisaAccount(row.holding.accountType) && (
+                              <span className="rounded bg-gain-bg px-1.5 py-0.5 text-[10px] font-semibold text-gain">
+                                {row.holding.market === "US"
+                                  ? "国内非課税"
+                                  : "非課税"}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 max-w-[220px] truncate text-sm font-medium text-ink">
+                            {row.holding.name}
+                          </div>
+                          {row.forecast?.note && (
+                            <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-ink-muted">
+                              {row.forecast.note}
+                            </div>
+                          )}
+                        </td>
+                        <td className="tabular-nums px-3 py-3 text-right text-xs text-ink-secondary">
+                          {formatQuantity(
+                            row.holding.quantity,
+                            row.holding.market,
+                          )}
+                        </td>
+                        <td className="tabular-nums px-3 py-3 text-right">
+                          {row.annualPerShare > 0 ? (
+                            <span className="font-semibold text-ink">
+                              {row.holding.currency === "USD"
+                                ? `$${row.annualPerShare.toFixed(2)}`
+                                : `¥${row.annualPerShare.toLocaleString("ja-JP", { maximumFractionDigits: 2 })}`}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-ink-muted">未設定</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-xs text-ink-secondary">
+                          {formatPaymentMonths(row.paymentMonths)}
+                        </td>
+                        <td className="tabular-nums px-3 py-3 text-right">
+                          <div className="font-bold text-ink">
+                            {formatJpy(row.annualNetJpy)}
+                          </div>
+                          {row.annualGrossJpy > 0 && (
+                            <div className="text-[11px] text-ink-muted">
+                              税引前 {formatJpy(row.annualGrossJpy)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="tabular-nums px-3 py-3 text-right">
+                          {row.annualPerShare > 0 ? (
+                            <>
+                              <div className="font-semibold text-gain">
+                                {formatPercent(row.yieldOnCostNet, false)}
+                              </div>
+                              <div className="text-[11px] text-ink-muted">
+                                時価 {formatPercent(row.yieldOnMarketNet, false)}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-xs text-ink-muted">—</span>
+                          )}
+                        </td>
+                        <td className="tabular-nums px-3 py-3 text-right text-xs font-medium text-ink-secondary">
+                          {row.actualTotalJpy > 0
+                            ? formatJpy(row.actualTotalJpy)
+                            : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openEditForecast(row)}
+                            className="rounded-md border border-hairline bg-card px-2.5 py-1 text-xs font-semibold text-brand transition-colors hover:border-brand hover:bg-brand-soft"
+                          >
+                            {row.annualPerShare > 0 ? "編集" : "設定"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="border-t border-hairline bg-subtle/50 px-4 py-2.5 text-[11px] text-ink-muted">
+                ※ 税引後概算は、日本株NISA 0%・日本株特定 20.315%・米国株NISA 10%（米国源泉のみ）・米国株特定 約28.28%（外国税額控除前）で試算しています。
+              </div>
+            </div>
+          )
+        ) : (
+          /* Tab 2: Dividend Payment History */
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-card px-4 py-3 text-xs">
+              <span className="text-ink-secondary">
+                表示中:{" "}
+                <strong className="tabular-nums text-ink">
+                  {filteredDividends.length}件
+                </strong>
+              </span>
+              <span className="text-ink-secondary">
+                受取合計（税引後・円換算）:{" "}
+                <strong className="tabular-nums text-sm text-gain">
+                  {formatJpy(filteredActualTotalJpy)}
+                </strong>
+              </span>
+            </div>
+
+            {filteredDividends.length === 0 ? (
+              <div className="rounded-xl border border-hairline bg-card p-10 text-center">
+                <p className="text-sm font-medium text-ink">
+                  該当する配当受取履歴がありません。
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">
+                  「配当受取を登録」または「配当CSV取込」から記録を追加できます。
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-hairline bg-card shadow-2xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[720px] border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-hairline bg-subtle/70 text-[11px] font-semibold text-ink-muted">
+                        <th className="px-4 py-3">入金日</th>
+                        <th className="px-3 py-3">銘柄 / 口座</th>
+                        <th className="px-3 py-3 text-right">税引前</th>
+                        <th className="px-3 py-3 text-right">税額</th>
+                        <th className="px-3 py-3 text-right">
+                          受取額（円換算）
+                        </th>
+                        <th className="px-3 py-3">メモ / ソース</th>
+                        <th className="px-4 py-3 text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-hairline">
+                      {filteredDividends.map((d) => (
+                        <tr
+                          key={d.id}
+                          className="transition-colors hover:bg-subtle/40"
+                        >
+                          <td className="tabular-nums px-4 py-3 text-xs font-medium text-ink-secondary">
+                            {formatDateJP(d.paymentDate)}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex items-center gap-1.5">
+                              {d.market !== "FUND" && d.symbol && (
+                                <span className="font-mono text-xs font-bold text-brand">
+                                  {d.symbol}
+                                </span>
+                              )}
+                              <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                {MARKET_LABELS[d.market]}
+                              </span>
+                              <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">
+                                {ACCOUNT_LABELS[d.accountType]}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 max-w-[220px] truncate text-sm font-medium text-ink">
+                              {d.name}
+                            </div>
+                          </td>
+                          <td className="tabular-nums px-3 py-3 text-right text-xs text-ink-secondary">
+                            {formatCurrency(d.grossAmount, d.currency)}
+                          </td>
+                          <td className="tabular-nums px-3 py-3 text-right text-xs text-ink-muted">
+                            {d.tax > 0
+                              ? formatCurrency(d.tax, d.currency)
+                              : "¥0"}
+                          </td>
+                          <td className="tabular-nums px-3 py-3 text-right">
+                            <div className="font-bold text-gain">
+                              {formatJpy(d.netAmountJpy)}
+                            </div>
+                            {d.currency === "USD" && (
+                              <div className="text-[11px] text-ink-muted">
+                                {formatCurrency(d.netAmount, "USD")}
+                                {d.fxRate ? ` (@¥${d.fxRate.toFixed(1)})` : ""}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-xs text-ink-secondary">
+                            {d.memo && (
+                              <div className="max-w-[200px] truncate text-ink">
+                                {d.memo}
+                              </div>
+                            )}
+                            <div className="max-w-[200px] truncate text-[11px] text-ink-muted">
+                              {d.source}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => deleteDividend(d.id)}
+                              className="rounded px-2 py-1 text-xs font-medium text-ink-muted hover:bg-loss-bg hover:text-loss"
+                            >
+                              削除
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Forecast Edit Modal */}
+      {editingTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="forecast-modal-title"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+          onClick={() => setEditingTarget(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-md sm:rounded-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-brand">
+                  {editingTarget.market !== "FUND"
+                    ? editingTarget.symbolKey
+                    : "投資信託"}
+                </div>
+                <h3
+                  id="forecast-modal-title"
+                  className="mt-0.5 text-base font-bold text-ink"
+                >
+                  予想配当の設定: {editingTarget.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTarget(null)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-ink-muted hover:bg-subtle hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveForecast} className="mt-4 space-y-4">
+              <div>
+                <label
+                  htmlFor="forecast-per-share"
+                  className="block text-xs font-semibold text-ink-secondary"
+                >
+                  {editingTarget.market === "FUND"
+                    ? "1万口あたり年間予想分配金"
+                    : "1株あたり年間予想配当"}{" "}
+                  （{editingTarget.currency}）
+                </label>
+                <input
+                  id="forecast-per-share"
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  value={forecastPerShareDraft}
+                  onChange={(e) => setForecastPerShareDraft(e.target.value)}
+                  placeholder={editingTarget.currency === "USD" ? "6.90" : "90"}
+                  className="tabular-nums mt-1.5 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-sm font-semibold text-ink focus:border-brand focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  0 を保存すると予想配当設定をクリアします。
+                </p>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-ink-secondary">
+                  支払月（複数選択可）
+                </div>
+                <div className="mt-2 grid grid-cols-6 gap-1.5">
+                  {MONTHS.map((m) => {
+                    const active = forecastMonthsDraft.includes(m);
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => toggleDraftMonth(m)}
+                        className={`tabular-nums rounded-md border py-1.5 text-xs font-semibold transition-colors ${
+                          active
+                            ? "border-brand bg-brand text-white"
+                            : "border-hairline bg-card text-ink-secondary hover:bg-subtle"
+                        }`}
+                      >
+                        {m}月
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {MONTH_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setForecastMonthsDraft(preset.months)}
+                      className="rounded-md bg-subtle px-2 py-1 text-[10px] font-medium text-ink-secondary hover:bg-brand-soft hover:text-brand"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="forecast-note"
+                  className="block text-xs font-semibold text-ink-secondary"
+                >
+                  メモ（任意）
+                </label>
+                <input
+                  id="forecast-note"
+                  type="text"
+                  value={forecastNoteDraft}
+                  onChange={(e) => setForecastNoteDraft(e.target.value)}
+                  placeholder="例: 中間45円・期末45円予想"
+                  className="mt-1.5 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-hairline pt-4">
+                <button
+                  type="button"
+                  onClick={() => setEditingTarget(null)}
+                  className="rounded-lg border border-hairline px-3.5 py-2 text-xs font-semibold text-ink-secondary hover:bg-subtle"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  id="save-forecast-btn"
+                  className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+                >
+                  保存する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Dividend Record Modal */}
+      {showAddModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-dividend-title"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+          onClick={() => setShowAddModal(false)}
+        >
+          <div
+            className="max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3
+                  id="add-dividend-title"
+                  className="text-base font-bold text-ink"
+                >
+                  配当金・分配金の受取を登録
+                </h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  保有銘柄から選ぶと市場・口座・概算金額を自動入力できます。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                aria-label="閉じる"
+                className="rounded-lg p-1 text-ink-muted hover:bg-subtle hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateDividend} className="mt-4 space-y-3.5">
+              {holdings.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="div-select-holding"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    保有銘柄から入力補助（任意）
+                  </label>
+                  <select
+                    id="div-select-holding"
+                    value={newHoldingId}
+                    onChange={(e) =>
+                      handleSelectHoldingForDividend(e.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="">選択すると自動入力されます...</option>
+                    {holdings.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.market !== "FUND" ? `${h.symbol} ` : ""}
+                        {h.name}（{ACCOUNT_LABELS[h.accountType]}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="div-date"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    入金日 *
+                  </label>
+                  <input
+                    id="div-date"
+                    type="date"
+                    required
+                    value={newPaymentDate}
+                    onChange={(e) => setNewPaymentDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="div-account"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    口座区分
+                  </label>
+                  <select
+                    id="div-account"
+                    value={newAccountType}
+                    onChange={(e) =>
+                      setNewAccountType(e.target.value as AccountType)
+                    }
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    {(Object.keys(ACCOUNT_LABELS) as AccountType[]).map(
+                      (key) => (
+                        <option key={key} value={key}>
+                          {ACCOUNT_LABELS[key]}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="div-market"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    市場
+                  </label>
+                  <select
+                    id="div-market"
+                    value={newMarket}
+                    onChange={(e) => {
+                      const m = e.target.value as Market;
+                      setNewMarket(m);
+                      setNewCurrency(m === "US" ? "USD" : "JPY");
+                    }}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="JP">日本株</option>
+                    <option value="US">米国株</option>
+                    <option value="FUND">投資信託</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="div-symbol"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    コード/ティッカー
+                  </label>
+                  <input
+                    id="div-symbol"
+                    type="text"
+                    value={newSymbol}
+                    onChange={(e) => setNewSymbol(e.target.value)}
+                    placeholder="7203 / VOO"
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 font-mono text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="div-currency"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    通貨
+                  </label>
+                  <select
+                    id="div-currency"
+                    value={newCurrency}
+                    onChange={(e) => setNewCurrency(e.target.value as Currency)}
+                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  >
+                    <option value="JPY">JPY（円）</option>
+                    <option value="USD">USD（米ドル）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="div-name"
+                  className="block text-xs font-semibold text-ink-secondary"
+                >
+                  銘柄名 *
+                </label>
+                <input
+                  id="div-name"
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="例: トヨタ自動車"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="div-gross"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    税引前金額（{newCurrency}）*
+                  </label>
+                  <input
+                    id="div-gross"
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={newGrossAmount}
+                    onChange={(e) => setNewGrossAmount(e.target.value)}
+                    placeholder={newCurrency === "USD" ? "17.40" : "9600"}
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="div-tax"
+                      className="text-xs font-semibold text-ink-secondary"
+                    >
+                      税額（{newCurrency}）
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAutoCalcTax}
+                      className="text-[10px] font-semibold text-brand hover:underline"
+                    >
+                      自動概算
+                    </button>
+                  </div>
+                  <input
+                    id="div-tax"
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={newTaxAmount}
+                    onChange={(e) => setNewTaxAmount(e.target.value)}
+                    placeholder="0"
+                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {newCurrency === "USD" && (
+                <div>
+                  <label
+                    htmlFor="div-fx"
+                    className="block text-xs font-semibold text-ink-secondary"
+                  >
+                    換算レート（USD/JPY）
+                  </label>
+                  <input
+                    id="div-fx"
+                    type="number"
+                    step="0.01"
+                    min="50"
+                    value={newFxRate}
+                    onChange={(e) => setNewFxRate(e.target.value)}
+                    className="tabular-nums mt-1 w-32 rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="div-memo"
+                  className="block text-xs font-semibold text-ink-secondary"
+                >
+                  メモ（任意）
+                </label>
+                <input
+                  id="div-memo"
+                  type="text"
+                  value={newMemo}
+                  onChange={(e) => setNewMemo(e.target.value)}
+                  placeholder="例: 中間配当"
+                  className="mt-1 w-full rounded-lg border border-hairline bg-card px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none"
+                />
+              </div>
+
+              {formError && (
+                <p className="rounded-lg bg-loss-bg px-3 py-2 text-xs font-medium text-loss">
+                  {formError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 border-t border-hairline pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="rounded-lg border border-hairline px-3.5 py-2 text-xs font-semibold text-ink-secondary hover:bg-subtle"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  id="submit-dividend-btn"
+                  className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+                >
+                  登録する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

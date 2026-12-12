@@ -11,17 +11,28 @@ import {
 import { getHoldingKey } from "./format";
 import {
   DEFAULT_USD_JPY_RATE,
+  INITIAL_DIVIDENDS,
+  INITIAL_DIVIDEND_FORECASTS,
   INITIAL_HOLDINGS,
   INITIAL_IMPORT_HISTORY,
   INITIAL_TRADES,
 } from "./mock-data";
-import type { DataMode, Holding, ImportHistoryItem, Trade } from "./types";
+import type {
+  DataMode,
+  DividendForecast,
+  DividendRecord,
+  Holding,
+  ImportHistoryItem,
+  Trade,
+} from "./types";
 
 const STORAGE_KEY = "kabu-log-folio:poc:v2";
 
 interface PortfolioState {
   holdings: Holding[];
   trades: Trade[];
+  dividends: DividendRecord[];
+  dividendForecasts: Record<string, DividendForecast>;
   importHistory: ImportHistoryItem[];
   usdJpyRate: number;
   dataMode: DataMode;
@@ -30,6 +41,8 @@ interface PortfolioState {
 const DEFAULT_STATE: PortfolioState = {
   holdings: INITIAL_HOLDINGS,
   trades: INITIAL_TRADES,
+  dividends: INITIAL_DIVIDENDS,
+  dividendForecasts: INITIAL_DIVIDEND_FORECASTS,
   importHistory: INITIAL_IMPORT_HISTORY,
   usdJpyRate: DEFAULT_USD_JPY_RATE,
   dataMode: "sample",
@@ -69,9 +82,26 @@ function readClientState(): PortfolioState {
           ? "empty"
           : "real";
 
+    const dividends = Array.isArray(parsed.dividends)
+      ? parsed.dividends
+      : dataMode === "sample"
+        ? INITIAL_DIVIDENDS
+        : [];
+
+    const dividendForecasts =
+      parsed.dividendForecasts &&
+      typeof parsed.dividendForecasts === "object" &&
+      !Array.isArray(parsed.dividendForecasts)
+        ? parsed.dividendForecasts
+        : dataMode === "sample"
+          ? INITIAL_DIVIDEND_FORECASTS
+          : {};
+
     cachedClientState = {
       holdings,
       trades,
+      dividends,
+      dividendForecasts,
       importHistory,
       usdJpyRate:
         typeof parsed.usdJpyRate === "number" && parsed.usdJpyRate > 0
@@ -129,6 +159,14 @@ interface PortfolioContextValue extends PortfolioState {
     mode: "merge" | "replace",
     historyItem: ImportHistoryItem,
   ) => void;
+  importDividends: (
+    newDividends: DividendRecord[],
+    historyItem: ImportHistoryItem,
+  ) => void;
+  addDividend: (record: DividendRecord) => void;
+  deleteDividend: (id: string) => void;
+  upsertDividendForecast: (forecast: DividendForecast) => void;
+  deleteDividendForecast: (symbolKey: string) => void;
   clearAllData: () => void;
   resetDemoData: () => void;
 }
@@ -151,7 +189,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const importTrades = useCallback(
     (newTrades: Trade[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
-      const baseTrades = current.dataMode === "sample" ? current.trades : current.trades;
+      const baseTrades = current.trades;
       const mergedTrades = [...newTrades, ...baseTrades].sort((a, b) =>
         b.tradeDate.localeCompare(a.tradeDate),
       );
@@ -206,11 +244,76 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const importDividends = useCallback(
+    (newDividends: DividendRecord[], historyItem: ImportHistoryItem) => {
+      const current = readClientState();
+      const baseDividends =
+        current.dataMode === "sample" ? [] : current.dividends;
+      const mergedDividends = [...newDividends, ...baseDividends].sort((a, b) =>
+        b.paymentDate.localeCompare(a.paymentDate),
+      );
+      const nextHistory =
+        current.dataMode === "sample"
+          ? [historyItem]
+          : [historyItem, ...current.importHistory];
+      writeClientState({
+        ...current,
+        dividends: mergedDividends,
+        importHistory: nextHistory,
+        dataMode: "real",
+      });
+    },
+    [],
+  );
+
+  const addDividend = useCallback((record: DividendRecord) => {
+    const current = readClientState();
+    const nextDividends = [record, ...current.dividends].sort((a, b) =>
+      b.paymentDate.localeCompare(a.paymentDate),
+    );
+    writeClientState({
+      ...current,
+      dividends: nextDividends,
+      dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
+    });
+  }, []);
+
+  const deleteDividend = useCallback((id: string) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      dividends: current.dividends.filter((d) => d.id !== id),
+    });
+  }, []);
+
+  const upsertDividendForecast = useCallback((forecast: DividendForecast) => {
+    const current = readClientState();
+    writeClientState({
+      ...current,
+      dividendForecasts: {
+        ...current.dividendForecasts,
+        [forecast.symbol]: forecast,
+      },
+    });
+  }, []);
+
+  const deleteDividendForecast = useCallback((symbolKey: string) => {
+    const current = readClientState();
+    const nextForecasts = { ...current.dividendForecasts };
+    delete nextForecasts[symbolKey];
+    writeClientState({
+      ...current,
+      dividendForecasts: nextForecasts,
+    });
+  }, []);
+
   const clearAllData = useCallback(() => {
     const current = readClientState();
     writeClientState({
       holdings: [],
       trades: [],
+      dividends: [],
+      dividendForecasts: {},
       importHistory: [],
       usdJpyRate: current.usdJpyRate,
       dataMode: "empty",
@@ -227,6 +330,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       importTrades,
       importHoldings,
+      importDividends,
+      addDividend,
+      deleteDividend,
+      upsertDividendForecast,
+      deleteDividendForecast,
       clearAllData,
       resetDemoData,
     }),
@@ -235,6 +343,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       importTrades,
       importHoldings,
+      importDividends,
+      addDividend,
+      deleteDividend,
+      upsertDividendForecast,
+      deleteDividendForecast,
       clearAllData,
       resetDemoData,
     ],

@@ -16,11 +16,11 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Kabu Log Folio | 保有銘柄・売買記録管理",
+    default: "Kabu Log Folio | 保有銘柄・配当・売買チャート管理",
     template: "%s | Kabu Log Folio",
   },
   description:
-    "日本株・米国株の保有銘柄一覧、売買記録、SBI証券CSVインポートを管理する個人用Webアプリケーション",
+    "日本株・米国株・投資信託の保有銘柄一覧、配当管理、価格推移・売買タイミングチャート、SBI証券CSVインポートを管理する個人用Webアプリケーション",
 };
 
 export const viewport: Viewport = {
