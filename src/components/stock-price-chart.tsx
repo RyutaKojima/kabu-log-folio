@@ -196,6 +196,7 @@ export interface StockPriceChartProps {
   trades: Trade[];
   dataMode: DataMode;
   compact?: boolean;
+  defaultRange?: PriceHistoryRange;
   highlightedTradeId?: string | null;
   onSelectTrade?: (trade: Trade | null) => void;
 }
@@ -210,6 +211,7 @@ export function StockPriceChart({
   trades,
   dataMode,
   compact = false,
+  defaultRange = "1y",
   highlightedTradeId = null,
   onSelectTrade,
 }: StockPriceChartProps) {
@@ -219,7 +221,7 @@ export function StockPriceChart({
   const activePointerIdRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const pendingClientXRef = useRef<number | null>(null);
-  const [range, setRange] = useState<PriceHistoryRange>("1y");
+  const [range, setRange] = useState<PriceHistoryRange>(defaultRange);
   const [chartStyle, setChartStyle] = useState<ChartStyle>("line");
   const [showAvgCost, setShowAvgCost] = useState(true);
   const [showTrades, setShowTrades] = useState(true);
