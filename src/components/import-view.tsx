@@ -83,6 +83,7 @@ export function ImportView() {
   const [preview, setPreview] = useState<ActivePreview | null>(null);
   const [showMapping, setShowMapping] = useState(false);
   const [mapping, setMapping] = useState<HoldingsColumnMapping | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [completedBanner, setCompletedBanner] = useState<{
     kind: CsvImportKind;
     importedCount: number;
@@ -95,6 +96,7 @@ export function ImportView() {
     setPreview(null);
     setShowMapping(false);
     setMapping(null);
+    setFileError(null);
     setCompletedBanner(null);
   };
 
@@ -104,6 +106,7 @@ export function ImportView() {
     fileName: string,
     targetKind: CsvImportKind,
   ) => {
+    setFileError(null);
     setCompletedBanner(null);
     if (targetKind === "SBI_TRADES") {
       const result = parseSbiTradesCsv(
@@ -137,8 +140,33 @@ export function ImportView() {
   };
 
   const handleFile = async (file: File) => {
-    const { text, encoding } = await decodeCsvFile(file);
-    processCsvText(text, encoding, file.name, kind);
+    setFileError(null);
+    const lowerName = file.name.toLowerCase();
+    if (
+      /\.(png|jpe?g|gif|webp|heic|pdf|zip|docx?|xlsx?|pptx?)$/.test(lowerName)
+    ) {
+      setPreview(null);
+      setFileError(
+        `「${file.name}」はCSVファイルではありません。SBI証券からダウンロードした .csv ファイルを選択してください。`,
+      );
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setPreview(null);
+      setFileError(
+        "ファイルサイズが10MBを超えています。期間を区切ったCSVファイルを選択してください。",
+      );
+      return;
+    }
+    try {
+      const { text, encoding } = await decodeCsvFile(file);
+      processCsvText(text, encoding, file.name, kind);
+    } catch {
+      setPreview(null);
+      setFileError(
+        "ファイルの読み込みに失敗しました。CSVファイルが破損していないか確認してください。",
+      );
+    }
   };
 
   const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
@@ -495,10 +523,10 @@ export function ImportView() {
             ref={fileInputRef}
             id="csv-file-input"
             type="file"
-            accept=".csv,text/csv"
             className="sr-only"
             onChange={(e) => {
               const file = e.target.files?.[0];
+              e.currentTarget.value = "";
               if (file) {
                 void handleFile(file);
               }
@@ -506,14 +534,13 @@ export function ImportView() {
           />
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
+            <label
+              htmlFor="csv-file-input"
               id="btn-select-csv"
-              onClick={() => fileInputRef.current?.click()}
-              className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+              className="cursor-pointer rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
             >
               ファイルを選択
-            </button>
+            </label>
             <button
               type="button"
               id="btn-load-sample-csv"
@@ -532,6 +559,15 @@ export function ImportView() {
             </button>
           </div>
         </div>
+
+        {fileError && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-rose-200 bg-loss-bg px-3.5 py-2.5 text-xs font-medium text-loss"
+          >
+            {fileError}
+          </div>
+        )}
       </section>
 
       {/* Step 3: Preview & Validation */}
