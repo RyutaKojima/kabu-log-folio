@@ -786,19 +786,32 @@ export function HoldingsView() {
                     <div className="text-[11px] text-ink-muted">
                       年間予想（税引後）
                     </div>
-                    <div className="tabular-nums mt-0.5 font-bold text-gain">
+                    <div
+                      className={`tabular-nums mt-0.5 font-bold ${
+                        selectedDividendInfo.estimate
+                          ? "text-gain"
+                          : "text-ink-secondary"
+                      }`}
+                    >
                       {selectedDividendInfo.estimate
                         ? formatJpy(selectedDividendInfo.estimate.annualNetJpy)
-                        : "未設定"}
+                        : selectedDividendInfo.forecast?.noDividend
+                          ? "無配"
+                          : "未設定"}
                     </div>
-                    {selectedDividendInfo.forecast && (
-                      <div className="mt-0.5 text-[10px] text-ink-muted">
-                        支払月:{" "}
-                        {formatPaymentMonths(
-                          selectedDividendInfo.forecast.paymentMonths,
-                        )}
-                      </div>
-                    )}
+                    {selectedDividendInfo.forecast &&
+                      (selectedDividendInfo.forecast.noDividend ? (
+                        <div className="mt-0.5 text-[10px] text-ink-muted">
+                          直近1年実績なし（自動確認）
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-[10px] text-ink-muted">
+                          支払月:{" "}
+                          {formatPaymentMonths(
+                            selectedDividendInfo.forecast.paymentMonths,
+                          )}
+                        </div>
+                      ))}
                   </div>
                   <div>
                     <div className="text-[11px] text-ink-muted">
