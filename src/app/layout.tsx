@@ -1,5 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { AppShell } from "@/components/app-shell";
+import { PortfolioProvider } from "@/lib/portfolio-context";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,8 +15,18 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Kabu Log Folio（仮）",
-  description: "株式の売買記録と保有銘柄を管理する個人用Webアプリケーション",
+  title: {
+    default: "Kabu Log Folio | 保有銘柄・売買記録管理",
+    template: "%s | Kabu Log Folio",
+  },
+  description:
+    "日本株・米国株の保有銘柄一覧、売買記録、SBI証券CSVインポートを管理する個人用Webアプリケーション",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -23,7 +35,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="ja"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full bg-canvas text-ink">
+        <PortfolioProvider>
+          <AppShell>{children}</AppShell>
+        </PortfolioProvider>
+      </body>
     </html>
   );
 }
