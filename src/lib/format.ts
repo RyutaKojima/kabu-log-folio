@@ -4,12 +4,14 @@ export const ACCOUNT_LABELS: Record<AccountType, string> = {
   SPECIFIC: "特定",
   NISA_GROWTH: "NISA成長",
   NISA_TSUMITATE: "NISAつみたて",
+  NISA_LEGACY: "旧NISA",
   GENERAL: "一般",
 };
 
 export const MARKET_LABELS: Record<Market, string> = {
   JP: "日本株",
   US: "米国株",
+  FUND: "投資信託",
 };
 
 export const SIDE_LABELS: Record<TradeSide, string> = {
@@ -67,8 +69,9 @@ export function formatPercent(ratio: number, showSign = true): string {
   return formatted;
 }
 
-export function formatQuantity(qty: number): string {
-  return `${numberFormatter.format(qty)}株`;
+export function formatQuantity(qty: number, market?: Market): string {
+  const unit = market === "FUND" ? "口" : "株";
+  return `${numberFormatter.format(qty)}${unit}`;
 }
 
 export function formatDateJP(isoDate: string): string {
@@ -90,6 +93,16 @@ export function formatDateTimeJP(isoDateTime: string): string {
   }).format(date);
 }
 
+export function getHoldingKey(
+  holding: Pick<Holding, "market" | "symbol" | "name" | "accountType">,
+): string {
+  if (holding.market === "FUND") {
+    const normalizedName = holding.name.trim().replace(/\s+/g, " ");
+    return `FUND|${normalizedName}|${holding.accountType}`;
+  }
+  return `${holding.symbol.toUpperCase()}|${holding.accountType}`;
+}
+
 export interface HoldingValuation {
   costNative: number;
   marketValueNative: number;
@@ -104,8 +117,11 @@ export function evaluateHolding(
   usdJpyRate: number,
 ): HoldingValuation {
   const fx = holding.currency === "USD" ? usdJpyRate : 1;
-  const costNative = holding.avgCost * holding.quantity;
-  const marketValueNative = holding.currentPrice * holding.quantity;
+  const unitDivisor =
+    holding.priceUnit ?? (holding.market === "FUND" ? 10000 : 1);
+  const costNative = (holding.avgCost * holding.quantity) / unitDivisor;
+  const marketValueNative =
+    (holding.currentPrice * holding.quantity) / unitDivisor;
   const costJpy = costNative * fx;
   const marketValueJpy = marketValueNative * fx;
   const pnlJpy = marketValueJpy - costJpy;

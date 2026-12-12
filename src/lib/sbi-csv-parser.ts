@@ -9,29 +9,53 @@ import type {
   Trade,
   TradeSide,
 } from "./types";
+import { getHoldingKey } from "./format";
 import { DEFAULT_USD_JPY_RATE } from "./mock-data";
 
-export const SAMPLE_SBI_HOLDINGS_CSV = `ポートフォリオ一覧（一括表示）
-基準日,2026/12/11
+export const SAMPLE_SBI_HOLDINGS_CSV = `保有証券一覧
 
-株式（現物/特定預り）
-銘柄（コード）,買付日,数量,取得単価,現在値,前日比,前日比（％）,損益,損益（％）,評価額
-"7203 トヨタ自動車",2024/05/10,300,"2,680","2,960",+15,+0.51,"+84,000",+10.45,"888,000"
-"7974 任天堂",2025/09/12,100,"8,920","9,180",+80,+0.88,"+26,000",+2.91,"918,000"
-"141A トライアルホールディングス",2025/03/18,100,"2,240","2,490",+35,+1.43,"+25,000",+11.16,"249,000"
-株式（現物/特定預り）合計,,,,,,,,,"+135,000",,"2,055,000"
+株式（特定預り）合計
 
-株式（現物/NISA預り（成長投資枠））
-銘柄（コード）,買付日,数量,取得単価,現在値,前日比,前日比（％）,損益,損益（％）,評価額
-"8306 三菱UFJフィナンシャル・グループ",2024/02/15,300,"1,480","1,842",+12,+0.66,"+108,600",+24.46,"552,600"
-"8306 三菱UFJフィナンシャル・グループ",2025/06/20,100,"1,640","1,842",+12,+0.66,"+20,200",+12.32,"184,200"
-"8058 三菱商事",2025/04/10,200,"2,745","2,830",+18,+0.64,"+17,000",+3.10,"566,000"
-株式（現物/NISA預り（成長投資枠））合計,,,,,,,,,"+145,800",,"1,302,800"
+評価額合計,評価損益合計
+"2,055,000","+135,000"
 
-投資信託（金額/特定預り）
-ファンド名,買付日,数量,取得単価,基準価額,前日比,評価損益,評価額
-"ｅＭＡＸＩＳ Ｓｌｉｍ 全世界株式（オール・カントリー）",2024/01/10,"120,000","22,500","26,800",+120,"+51,600","321,600"
-投資信託（金額/特定預り）合計,,,,,,,"321,600"`;
+株式（特定預り）
+
+銘柄コード,銘柄名称,保有株数,売却注文中,取得単価,現在値,取得金額,評価額,評価損益
+7203,トヨタ自動車,300,,"2,680","2,960","804,000","888,000","+84,000"
+7974,任天堂,100,,"8,920","9,180","892,000","918,000","+26,000"
+141A,トライアルホールディングス,100,,"2,240","2,490","224,000","249,000","+25,000"
+
+株式（NISA預り（成長投資枠））合計
+
+評価額合計,評価損益合計
+"1,302,800","+145,800"
+
+株式（NISA預り（成長投資枠））
+
+銘柄コード,銘柄名称,保有株数,売却注文中,取得単価,現在値,取得金額,評価額,評価損益
+8306,三菱UFJフィナンシャル・グループ,400,,"1,520","1,842","608,000","736,800","+128,800"
+8058,三菱商事,200,,"2,745","2,830","549,000","566,000","+17,000"
+
+投資信託（金額/NISA預り（つみたて投資枠））合計
+
+評価額合計,評価損益合計
+"321,600","+51,600"
+
+投資信託（金額/NISA預り（つみたて投資枠））
+
+ファンド名,保有口数,売却注文中,取得単価,基準価額,取得金額,評価額,評価損益,分配金受取方法
+ｅＭＡＸＩＳ Ｓｌｉｍ 全世界株式（オール・カントリー）,"120,000口",,"22,500","26,800","270,000","321,600","+51,600",再投資
+
+投資信託（金額/旧つみたてNISA預り）合計
+
+評価額合計,評価損益合計
+"186,000","+46,000"
+
+投資信託（金額/旧つみたてNISA預り）
+
+ファンド名,保有口数,売却注文中,取得単価,基準価額,取得金額,評価額,評価損益,分配金受取方法
+ｅＭＡＸＩＳ Ｓｌｉｍ 米国株式（Ｓ＆Ｐ５００）,"60,000口",,"23,333","31,000","140,000","186,000","+46,000",再投資`;
 
 export const SAMPLE_SBI_TRADES_CSV = `約定履歴照会
 対象期間,2026/12/01〜2026/12/11
@@ -225,6 +249,13 @@ function normalizeDate(value: string | undefined): string | null {
 
 function normalizeAccountType(raw: string | undefined): AccountType {
   const s = toHalfWidth(raw ?? "").toUpperCase();
+  if (
+    s.includes("旧つみたて") ||
+    s.includes("旧積立") ||
+    s.includes("旧NISA")
+  ) {
+    return "NISA_LEGACY";
+  }
   if (s.includes("つみたて") || s.includes("積立") || s.includes("TSUMITATE")) {
     return "NISA_TSUMITATE";
   }
@@ -410,6 +441,11 @@ type SectionClassification =
       market: Market;
     }
   | {
+      type: "fund";
+      label: string;
+      accountType: AccountType;
+    }
+  | {
       type: "skip";
       label: string;
     }
@@ -422,14 +458,22 @@ function classifySectionHeaderRow(cols: string[]): SectionClassification {
   const first = nonEmpty[0].trim();
   const half = toHalfWidth(first);
 
-  // Total rows like "株式（現物/特定預り）合計" are NOT section starters
+  // Total rows like "株式（特定預り）合計" are NOT section starters
   if (half.endsWith("合計") || half.endsWith("小計") || half === "合計") {
     return null;
   }
 
-  // Non-stock asset classes in SBI SaveFile_*.csv
-  const nonStockKeywords = [
-    "投資信託",
+  // Mutual fund sections (e.g. "投資信託（金額/NISA預り（成長投資枠））", "投資信託（金額/旧つみたてNISA預り）")
+  if (half.includes("投資信託")) {
+    return {
+      type: "fund",
+      label: first,
+      accountType: normalizeAccountType(half),
+    };
+  }
+
+  // Other unsupported asset classes in SBI SaveFile_*.csv
+  const unsupportedKeywords = [
     "債券",
     "外貨建MMF",
     "MMF",
@@ -444,7 +488,7 @@ function classifySectionHeaderRow(cols: string[]): SectionClassification {
     "現金残高",
     "MRF",
   ];
-  for (const kw of nonStockKeywords) {
+  for (const kw of unsupportedKeywords) {
     if (half.includes(kw)) {
       return { type: "skip", label: first };
     }
@@ -455,7 +499,7 @@ function classifySectionHeaderRow(cols: string[]): SectionClassification {
     return { type: "skip", label: first };
   }
 
-  // Spot stock sections (e.g. "株式（現物/特定預り）", "株式（現物/NISA預り（成長投資枠））", "米国株式（特定預り）")
+  // Spot stock sections (e.g. "株式（特定預り）", "株式（NISA預り（成長投資枠））", "米国株式（特定預り）")
   if (
     half.includes("株式") &&
     (half.includes("預り") ||
@@ -479,15 +523,6 @@ function classifySectionHeaderRow(cols: string[]): SectionClassification {
   return null;
 }
 
-function isMutualFundTableHeader(cols: string[]): boolean {
-  const norm = cols.map(normalizeHeaderToken);
-  return (
-    norm.some((h) => h.includes("ファンド")) ||
-    (norm.some((h) => h.includes("基準価額")) &&
-      !norm.some((h) => h.includes("銘柄コード") || h.includes("ティッカー")))
-  );
-}
-
 interface HoldingsHeaderIndices {
   symbolIdx: number;
   nameIdx: number;
@@ -501,9 +536,48 @@ interface HoldingsHeaderIndices {
   evalTotalIdx: number;
 }
 
+interface FundHeaderIndices {
+  nameIdx: number;
+  qtyIdx: number;
+  avgCostIdx: number;
+  currentIdx: number;
+  costTotalIdx: number;
+  evalTotalIdx: number;
+  accountIdx: number;
+  dividendIdx: number;
+}
+
+function detectFundHeaderRow(cols: string[]): FundHeaderIndices | null {
+  if (cols.filter((c) => c.trim() !== "").length < 3) return null;
+
+  const nameIdx = findColumnIndex(cols, ["ファンド名", "ファンド"]);
+  const currentIdx = findColumnIndex(cols, ["基準価額", "現在値", "評価単価"]);
+  const qtyIdx = findColumnIndex(cols, ["保有口数", "数量", "口数"]);
+  const avgCostIdx = findColumnIndex(cols, [
+    "取得単価",
+    "平均取得単価",
+    "平均取得価額",
+    "参考単価",
+  ]);
+
+  if (nameIdx === -1) return null;
+  if (qtyIdx === -1 || (avgCostIdx === -1 && currentIdx === -1)) return null;
+
+  return {
+    nameIdx,
+    qtyIdx,
+    avgCostIdx,
+    currentIdx,
+    costTotalIdx: findColumnIndex(cols, ["取得金額", "取得総額"]),
+    evalTotalIdx: findColumnIndex(cols, ["評価額", "時価評価額"]),
+    accountIdx: findColumnIndex(cols, ["預り区分", "預り", "口座区分", "口座"]),
+    dividendIdx: findColumnIndex(cols, ["分配金受取方法", "分配金"]),
+  };
+}
+
 function detectHoldingsHeaderRow(cols: string[]): HoldingsHeaderIndices | null {
   if (cols.filter((c) => c.trim() !== "").length < 3) return null;
-  if (isMutualFundTableHeader(cols)) return null;
+  if (detectFundHeaderRow(cols) !== null) return null;
 
   const symbolIdx = findColumnIndex(cols, [
     "銘柄コード",
@@ -558,6 +632,40 @@ function detectHoldingsHeaderRow(cols: string[]): HoldingsHeaderIndices | null {
   };
 }
 
+function hashFundName(name: string): string {
+  let hash = 5381;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = ((hash << 5) + hash + name.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function detectFundPriceUnit(
+  quantity: number,
+  currentPrice: number,
+  avgCost: number,
+  evalTotal: number | null,
+  costTotal: number | null,
+): number {
+  if (evalTotal !== null && evalTotal > 0 && currentPrice > 0 && quantity > 0) {
+    const errPer10k = Math.abs((quantity * currentPrice) / 10000 - evalTotal);
+    const errPer1 = Math.abs(quantity * currentPrice - evalTotal);
+    if (errPer1 < errPer10k && errPer1 / evalTotal < 0.1) {
+      return 1;
+    }
+    return 10000;
+  }
+  if (costTotal !== null && costTotal > 0 && avgCost > 0 && quantity > 0) {
+    const errPer10k = Math.abs((quantity * avgCost) / 10000 - costTotal);
+    const errPer1 = Math.abs(quantity * avgCost - costTotal);
+    if (errPer1 < errPer10k && errPer1 / costTotal < 0.1) {
+      return 1;
+    }
+    return 10000;
+  }
+  return 10000;
+}
+
 function aggregateHoldingsRows(
   rows: ParsedCsvRow<Holding>[],
 ): { rows: ParsedCsvRow<Holding>[]; aggregatedCount: number } {
@@ -574,7 +682,7 @@ function aggregateHoldingsRows(
       continue;
     }
 
-    const key = `${row.data.symbol.toUpperCase()}|${row.data.accountType}`;
+    const key = getHoldingKey(row.data);
     const existing = validByKey.get(key);
     if (!existing) {
       const idx = output.length;
@@ -620,10 +728,11 @@ export function parseSbiHoldingsCsv(
     .slice(0, 15);
   const today = new Date().toISOString().slice(0, 10);
 
-  let mode: "none" | "stock" | "skip" = "none";
+  let mode: "none" | "stock" | "fund" | "skip" = "none";
   let sectionAccountType: AccountType | null = null;
   let sectionMarket: Market | undefined = undefined;
-  let activeHeaders: HoldingsHeaderIndices | null = null;
+  let activeStockHeaders: HoldingsHeaderIndices | null = null;
+  let activeFundHeaders: FundHeaderIndices | null = null;
   let foundMultiSection = false;
   let foundAnyHeader = false;
 
@@ -641,67 +750,181 @@ export function parseSbiHoldingsCsv(
     // 1. Check section headers (SBI SaveFile_*.csv)
     const section = classifySectionHeaderRow(cols);
     if (section) {
+      activeStockHeaders = null;
+      activeFundHeaders = null;
       if (section.type === "skip") {
         mode = "skip";
-        activeHeaders = null;
         skippedSections.add(section.label);
+      } else if (section.type === "fund") {
+        mode = "fund";
+        sectionAccountType = section.accountType;
+        sectionMarket = "FUND";
+        foundMultiSection = true;
       } else {
         mode = "stock";
         sectionAccountType = section.accountType;
         sectionMarket = section.market;
-        activeHeaders = null;
         foundMultiSection = true;
       }
       continue;
     }
 
-    // 2. Skip rows inside non-stock sections
+    // 2. Skip rows inside unsupported sections (e.g. 信用, 債券)
     if (mode === "skip") {
       continue;
     }
 
-    // 3. Check mutual fund headers even without section title
-    if (isMutualFundTableHeader(cols)) {
-      mode = "skip";
-      activeHeaders = null;
-      skippedSections.add("投資信託（ファンド一覧）");
+    // 3. Check mutual fund table header row
+    const detectedFundHeader = detectFundHeaderRow(cols);
+    if (detectedFundHeader) {
+      activeFundHeaders = detectedFundHeader;
+      activeStockHeaders = null;
+      foundAnyHeader = true;
+      mode = "fund";
       continue;
     }
 
-    // 4. Check holdings table header row
-    const detectedHeader = detectHoldingsHeaderRow(cols);
-    if (detectedHeader) {
-      activeHeaders = detectedHeader;
+    // 4. Check stock table header row
+    const detectedStockHeader = detectHoldingsHeaderRow(cols);
+    if (detectedStockHeader) {
+      activeStockHeaders = detectedStockHeader;
+      activeFundHeaders = null;
       foundAnyHeader = true;
-      if (mode === "none") {
+      if (mode === "none" || mode === "fund") {
         mode = "stock";
       }
       continue;
     }
 
-    // 5. Parse data row when inside an active stock table
-    if (!activeHeaders) {
-      continue;
-    }
-
+    // 5. Summary / total rows end the current table (SBI places pre-section "◯◯合計" + "評価額合計" blocks between tables)
     if (isSummaryOrTotalRow(cols)) {
-      skippedSummaryRows += 1;
+      if (activeStockHeaders || activeFundHeaders) {
+        skippedSummaryRows += 1;
+        activeStockHeaders = null;
+        activeFundHeaders = null;
+      }
       continue;
     }
 
     const rowNumber = i + 1;
-    const primaryCell = cols[activeHeaders.symbolIdx];
+
+    // 6a. Parse Mutual Fund data row
+    if (activeFundHeaders) {
+      const fundName = (cols[activeFundHeaders.nameIdx] ?? "").trim();
+      const quantity = parseNumber(cols[activeFundHeaders.qtyIdx]);
+      let avgCost =
+        activeFundHeaders.avgCostIdx !== -1
+          ? parseNumber(cols[activeFundHeaders.avgCostIdx])
+          : null;
+      let currentPrice =
+        activeFundHeaders.currentIdx !== -1
+          ? parseNumber(cols[activeFundHeaders.currentIdx])
+          : null;
+      const costTotal =
+        activeFundHeaders.costTotalIdx !== -1
+          ? parseNumber(cols[activeFundHeaders.costTotalIdx])
+          : null;
+      const evalTotal =
+        activeFundHeaders.evalTotalIdx !== -1
+          ? parseNumber(cols[activeFundHeaders.evalTotalIdx])
+          : null;
+      const dividendMethod =
+        activeFundHeaders.dividendIdx !== -1
+          ? (cols[activeFundHeaders.dividendIdx] ?? "").trim() || undefined
+          : undefined;
+
+      if (!fundName || quantity === null || quantity <= 0) {
+        rawParsedRows.push({
+          rowNumber,
+          status: "error",
+          reason: "ファンド名または保有口数を読み取れませんでした",
+          rawSummary: fundName || cols.slice(0, 3).join(" / "),
+        });
+        continue;
+      }
+
+      let note: string | undefined;
+      const priceUnit = detectFundPriceUnit(
+        quantity,
+        currentPrice ?? 0,
+        avgCost ?? 0,
+        evalTotal,
+        costTotal,
+      );
+
+      if (avgCost === null) {
+        if (costTotal !== null && quantity > 0) {
+          avgCost = (costTotal * priceUnit) / quantity;
+        } else {
+          avgCost = 0;
+          note = "取得単価が「--」のため 0 として取り込みます";
+          warnings.add(
+            "取得単価が「--」の銘柄があります（参考値 0 として読み込み）",
+          );
+        }
+      }
+
+      if (currentPrice === null) {
+        if (evalTotal !== null && quantity > 0) {
+          currentPrice = (evalTotal * priceUnit) / quantity;
+        } else {
+          currentPrice = avgCost;
+          note = note ?? "基準価額が「--」のため取得単価で補完しました";
+          warnings.add(
+            "基準価額・現在値が「--」の銘柄があります（取得単価で補完して表示）",
+          );
+        }
+      }
+
+      const accountType: AccountType =
+        activeFundHeaders.accountIdx !== -1 && cols[activeFundHeaders.accountIdx]
+          ? normalizeAccountType(cols[activeFundHeaders.accountIdx])
+          : (sectionAccountType ?? "SPECIFIC");
+
+      const holding: Holding = {
+        id: `h-fund-${hashFundName(fundName)}-${accountType.toLowerCase()}`,
+        symbol: "投信",
+        name: fundName,
+        market: "FUND",
+        currency: "JPY",
+        accountType,
+        quantity,
+        avgCost,
+        currentPrice,
+        priceUnit,
+        dividendMethod,
+        updatedAt: today,
+      };
+
+      rawParsedRows.push({
+        rowNumber,
+        status: "valid",
+        note,
+        data: holding,
+        rawSummary: fundName,
+      });
+      continue;
+    }
+
+    // 6b. Parse Stock data row
+    if (!activeStockHeaders) {
+      continue;
+    }
+
+    const primaryCell = cols[activeStockHeaders.symbolIdx];
     const nameCell =
-      activeHeaders.nameIdx !== -1 ? cols[activeHeaders.nameIdx] : undefined;
+      activeStockHeaders.nameIdx !== -1
+        ? cols[activeStockHeaders.nameIdx]
+        : undefined;
     const { symbol, name } = extractSymbolAndName(primaryCell, nameCell);
-    const quantity = parseNumber(cols[activeHeaders.qtyIdx]);
+    const quantity = parseNumber(cols[activeStockHeaders.qtyIdx]);
     let avgCost =
-      activeHeaders.avgCostIdx !== -1
-        ? parseNumber(cols[activeHeaders.avgCostIdx])
+      activeStockHeaders.avgCostIdx !== -1
+        ? parseNumber(cols[activeStockHeaders.avgCostIdx])
         : null;
     let currentPrice =
-      activeHeaders.currentIdx !== -1
-        ? parseNumber(cols[activeHeaders.currentIdx])
+      activeStockHeaders.currentIdx !== -1
+        ? parseNumber(cols[activeStockHeaders.currentIdx])
         : null;
 
     const rawSummary = `${primaryCell ?? ""} / ${nameCell ?? ""}`.replace(
@@ -723,8 +946,8 @@ export function parseSbiHoldingsCsv(
 
     if (avgCost === null) {
       const costTotal =
-        activeHeaders.costTotalIdx !== -1
-          ? parseNumber(cols[activeHeaders.costTotalIdx])
+        activeStockHeaders.costTotalIdx !== -1
+          ? parseNumber(cols[activeStockHeaders.costTotalIdx])
           : null;
       if (costTotal !== null && quantity > 0) {
         avgCost = costTotal / quantity;
@@ -739,8 +962,8 @@ export function parseSbiHoldingsCsv(
 
     if (currentPrice === null) {
       const evalTotal =
-        activeHeaders.evalTotalIdx !== -1
-          ? parseNumber(cols[activeHeaders.evalTotalIdx])
+        activeStockHeaders.evalTotalIdx !== -1
+          ? parseNumber(cols[activeStockHeaders.evalTotalIdx])
           : null;
       if (evalTotal !== null && quantity > 0) {
         currentPrice = evalTotal / quantity;
@@ -754,17 +977,19 @@ export function parseSbiHoldingsCsv(
     }
 
     const accountType: AccountType =
-      activeHeaders.accountIdx !== -1 && cols[activeHeaders.accountIdx]
-        ? normalizeAccountType(cols[activeHeaders.accountIdx])
+      activeStockHeaders.accountIdx !== -1 && cols[activeStockHeaders.accountIdx]
+        ? normalizeAccountType(cols[activeStockHeaders.accountIdx])
         : (sectionAccountType ?? "SPECIFIC");
 
     const { market, currency } = detectMarketAndCurrency(
       symbol,
-      activeHeaders.marketIdx !== -1 ? cols[activeHeaders.marketIdx] : undefined,
-      activeHeaders.currencyIdx !== -1
-        ? cols[activeHeaders.currencyIdx]
+      activeStockHeaders.marketIdx !== -1
+        ? cols[activeStockHeaders.marketIdx]
         : undefined,
-      sectionMarket,
+      activeStockHeaders.currencyIdx !== -1
+        ? cols[activeStockHeaders.currencyIdx]
+        : undefined,
+      sectionMarket === "US" ? "US" : "JP",
     );
 
     const holding: Holding = {
@@ -777,6 +1002,7 @@ export function parseSbiHoldingsCsv(
       quantity,
       avgCost,
       currentPrice,
+      priceUnit: 1,
       updatedAt: today,
     };
 

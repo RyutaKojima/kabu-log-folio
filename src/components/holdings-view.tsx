@@ -57,8 +57,10 @@ export function HoldingsView() {
     let totalCostJpy = 0;
     let jpValueJpy = 0;
     let usValueJpy = 0;
+    let fundValueJpy = 0;
     let jpCount = 0;
     let usCount = 0;
+    let fundCount = 0;
 
     for (const item of enrichedAll) {
       totalValueJpy += item.marketValueJpy;
@@ -66,9 +68,12 @@ export function HoldingsView() {
       if (item.holding.market === "JP") {
         jpValueJpy += item.marketValueJpy;
         jpCount += 1;
-      } else {
+      } else if (item.holding.market === "US") {
         usValueJpy += item.marketValueJpy;
         usCount += 1;
+      } else {
+        fundValueJpy += item.marketValueJpy;
+        fundCount += 1;
       }
     }
 
@@ -76,6 +81,7 @@ export function HoldingsView() {
     const totalPnlRatio = totalCostJpy > 0 ? totalPnlJpy / totalCostJpy : 0;
     const jpRatio = totalValueJpy > 0 ? jpValueJpy / totalValueJpy : 0;
     const usRatio = totalValueJpy > 0 ? usValueJpy / totalValueJpy : 0;
+    const fundRatio = totalValueJpy > 0 ? fundValueJpy / totalValueJpy : 0;
 
     return {
       totalValueJpy,
@@ -84,8 +90,10 @@ export function HoldingsView() {
       totalPnlRatio,
       jpRatio,
       usRatio,
+      fundRatio,
       jpCount,
       usCount,
+      fundCount,
     };
   }, [enrichedAll]);
 
@@ -131,6 +139,11 @@ export function HoldingsView() {
 
   const selectedTrades = useMemo(() => {
     if (!selectedItem) return [];
+    if (selectedItem.holding.market === "FUND") {
+      return trades
+        .filter((t) => t.name === selectedItem.holding.name)
+        .slice(0, 4);
+    }
     return trades
       .filter(
         (t) =>
@@ -150,7 +163,7 @@ export function HoldingsView() {
             保有銘柄一覧
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            日本株・米国株の保有残高と評価損益を口座区分ごとに確認できます。
+            日本株・米国株・投資信託の保有残高と評価損益を口座区分ごとに確認できます。
           </p>
         </div>
         <Link
@@ -201,22 +214,43 @@ export function HoldingsView() {
                 style={{ width: `${portfolioTotals.usRatio * 100}%` }}
                 title="米国株"
               />
+              <div
+                className="bg-teal-600 transition-all"
+                style={{ width: `${portfolioTotals.fundRatio * 100}%` }}
+                title="投資信託"
+              />
             </div>
-            <div className="mt-2 flex items-center justify-between text-xs text-ink-secondary">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-brand" />
-                日本株{" "}
-                <strong className="tabular-nums font-semibold text-ink">
-                  {(portfolioTotals.jpRatio * 100).toFixed(1)}%
-                </strong>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-sky-500" />
-                米国株{" "}
-                <strong className="tabular-nums font-semibold text-ink">
-                  {(portfolioTotals.usRatio * 100).toFixed(1)}%
-                </strong>
-              </span>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+              {portfolioTotals.jpCount > 0 && (
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-brand" />
+                  日本株{" "}
+                  <strong className="tabular-nums font-semibold text-ink">
+                    {(portfolioTotals.jpRatio * 100).toFixed(1)}%
+                  </strong>
+                </span>
+              )}
+              {portfolioTotals.usCount > 0 && (
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-sky-500" />
+                  米国株{" "}
+                  <strong className="tabular-nums font-semibold text-ink">
+                    {(portfolioTotals.usRatio * 100).toFixed(1)}%
+                  </strong>
+                </span>
+              )}
+              {portfolioTotals.fundCount > 0 && (
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-teal-600" />
+                  投資信託{" "}
+                  <strong className="tabular-nums font-semibold text-ink">
+                    {(portfolioTotals.fundRatio * 100).toFixed(1)}%
+                  </strong>
+                </span>
+              )}
+              {holdings.length === 0 && (
+                <span className="text-ink-muted">保有データなし</span>
+              )}
             </div>
           </div>
         </div>
@@ -258,7 +292,7 @@ export function HoldingsView() {
               全 {holdings.length} ポジション
             </span>
             <span className="tabular-nums text-ink-muted">
-              日本株 {portfolioTotals.jpCount} / 米国株 {portfolioTotals.usCount}
+              日本株 {portfolioTotals.jpCount} / 米国株 {portfolioTotals.usCount} / 投信 {portfolioTotals.fundCount}
             </span>
           </div>
         </div>
@@ -274,16 +308,16 @@ export function HoldingsView() {
             {/* Market segmented control */}
             <div
               role="group"
-              aria-label="市場フィルタ"
+              aria-label="資産区分フィルタ"
               className="inline-flex rounded-lg bg-subtle p-1"
             >
-              {(["ALL", "JP", "US"] as const).map((m) => (
+              {(["ALL", "JP", "US", "FUND"] as const).map((m) => (
                 <button
                   key={m}
                   id={`filter-market-${m.toLowerCase()}`}
                   type="button"
                   onClick={() => setMarketFilter(m)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 ${
                     marketFilter === m
                       ? "bg-card text-ink shadow-2xs"
                       : "text-ink-secondary hover:text-ink"
@@ -308,6 +342,7 @@ export function HoldingsView() {
               <option value="SPECIFIC">特定口座</option>
               <option value="NISA_GROWTH">NISA（成長投資枠）</option>
               <option value="NISA_TSUMITATE">NISA（つみたて）</option>
+              <option value="NISA_LEGACY">旧NISA・旧つみたてNISA</option>
               <option value="GENERAL">一般口座</option>
             </select>
 
@@ -385,10 +420,10 @@ export function HoldingsView() {
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-hairline bg-subtle/60 text-xs font-semibold text-ink-secondary">
-                    <th className="px-4 py-3">銘柄</th>
-                    <th className="px-4 py-3 text-right">保有株数</th>
+                    <th className="px-4 py-3">銘柄 / ファンド</th>
+                    <th className="px-4 py-3 text-right">保有数量</th>
                     <th className="px-4 py-3 text-right">平均取得単価</th>
-                    <th className="px-4 py-3 text-right">現在値</th>
+                    <th className="px-4 py-3 text-right">現在値 / 基準価額</th>
                     <th className="px-4 py-3 text-right">評価額（円換算）</th>
                     <th className="px-4 py-3 text-right">評価損益</th>
                     <th className="px-4 py-3 text-right">構成比</th>
@@ -398,6 +433,7 @@ export function HoldingsView() {
                   {filteredHoldings.map((item) => {
                     const { holding } = item;
                     const positive = item.pnlJpy >= 0;
+                    const isFund = holding.market === "FUND";
                     return (
                       <tr
                         key={holding.id}
@@ -406,10 +442,18 @@ export function HoldingsView() {
                       >
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-semibold text-brand">
-                              {holding.symbol}
-                            </span>
-                            <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
+                            {!isFund && (
+                              <span className="font-mono text-xs font-semibold text-brand">
+                                {holding.symbol}
+                              </span>
+                            )}
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                isFund
+                                  ? "bg-teal-50 text-teal-800"
+                                  : "bg-subtle text-ink-secondary"
+                              }`}
+                            >
                               {MARKET_LABELS[holding.market]}
                             </span>
                             <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
@@ -420,19 +464,19 @@ export function HoldingsView() {
                             {holding.name}
                           </div>
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-right font-medium text-ink">
-                          {formatQuantity(holding.quantity)}
+                        <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-medium text-ink">
+                          {formatQuantity(holding.quantity, holding.market)}
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-right text-ink-secondary">
+                        <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right text-ink-secondary">
                           {formatCurrency(holding.avgCost, holding.currency)}
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-right font-medium text-ink">
+                        <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right font-medium text-ink">
                           {formatCurrency(
                             holding.currentPrice,
                             holding.currency,
                           )}
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-right">
+                        <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right">
                           <div className="font-semibold text-ink">
                             {formatJpy(item.marketValueJpy)}
                           </div>
@@ -442,7 +486,7 @@ export function HoldingsView() {
                             </div>
                           )}
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-right">
+                        <td className="tabular-nums whitespace-nowrap px-4 py-3.5 text-right">
                           <div
                             className={`font-semibold ${
                               positive ? "text-gain" : "text-loss"
@@ -464,7 +508,9 @@ export function HoldingsView() {
                           </div>
                           <div className="mt-1.5 ml-auto h-1.5 w-16 overflow-hidden rounded-full bg-subtle">
                             <div
-                              className="h-full rounded-full bg-brand/75"
+                              className={`h-full rounded-full ${
+                                isFund ? "bg-teal-600/80" : "bg-brand/75"
+                              }`}
                               style={{
                                 width: `${Math.min(100, item.weight * 100)}%`,
                               }}
@@ -484,6 +530,7 @@ export function HoldingsView() {
             {filteredHoldings.map((item) => {
               const { holding } = item;
               const positive = item.pnlJpy >= 0;
+              const isFund = holding.market === "FUND";
               return (
                 <button
                   key={holding.id}
@@ -494,17 +541,25 @@ export function HoldingsView() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold text-brand">
-                          {holding.symbol}
-                        </span>
-                        <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                        {!isFund && (
+                          <span className="font-mono text-xs font-semibold text-brand">
+                            {holding.symbol}
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            isFund
+                              ? "bg-teal-50 text-teal-800"
+                              : "bg-subtle text-ink-secondary"
+                          }`}
+                        >
                           {MARKET_LABELS[holding.market]}
                         </span>
                         <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand">
                           {ACCOUNT_LABELS[holding.accountType]}
                         </span>
                       </div>
-                      <div className="mt-1 truncate text-sm font-semibold text-ink">
+                      <div className="mt-1 line-clamp-2 text-sm font-semibold text-ink">
                         {holding.name}
                       </div>
                     </div>
@@ -526,9 +581,11 @@ export function HoldingsView() {
 
                   <div className="tabular-nums mt-3 grid grid-cols-3 gap-2 border-t border-hairline pt-2.5 text-xs">
                     <div>
-                      <div className="text-[11px] text-ink-muted">保有株数</div>
+                      <div className="text-[11px] text-ink-muted">
+                        {isFund ? "保有口数" : "保有株数"}
+                      </div>
                       <div className="mt-0.5 font-medium text-ink">
-                        {formatQuantity(holding.quantity)}
+                        {formatQuantity(holding.quantity, holding.market)}
                       </div>
                     </div>
                     <div>
@@ -538,7 +595,9 @@ export function HoldingsView() {
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[11px] text-ink-muted">現在値</div>
+                      <div className="text-[11px] text-ink-muted">
+                        {isFund ? "基準価額" : "現在値"}
+                      </div>
                       <div className="mt-0.5 font-medium text-ink">
                         {formatCurrency(holding.currentPrice, holding.currency)}
                       </div>
@@ -566,11 +625,19 @@ export function HoldingsView() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs font-bold text-brand">
-                    {selectedItem.holding.symbol}
-                  </span>
-                  <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedItem.holding.market !== "FUND" && (
+                    <span className="font-mono text-xs font-bold text-brand">
+                      {selectedItem.holding.symbol}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                      selectedItem.holding.market === "FUND"
+                        ? "bg-teal-50 text-teal-800"
+                        : "bg-subtle text-ink-secondary"
+                    }`}
+                  >
                     {MARKET_LABELS[selectedItem.holding.market]}
                   </span>
                   <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
@@ -638,13 +705,25 @@ export function HoldingsView() {
 
             <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
               <div className="flex justify-between py-2.5">
-                <dt className="text-ink-muted">保有株数</dt>
+                <dt className="text-ink-muted">
+                  {selectedItem.holding.market === "FUND"
+                    ? "保有口数"
+                    : "保有株数"}
+                </dt>
                 <dd className="font-medium text-ink">
-                  {formatQuantity(selectedItem.holding.quantity)}
+                  {formatQuantity(
+                    selectedItem.holding.quantity,
+                    selectedItem.holding.market,
+                  )}
                 </dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-ink-muted">平均取得単価</dt>
+                <dt className="text-ink-muted">
+                  {selectedItem.holding.market === "FUND" &&
+                  (selectedItem.holding.priceUnit ?? 10000) === 10000
+                    ? "平均取得単価（1万口）"
+                    : "平均取得単価"}
+                </dt>
                 <dd className="font-medium text-ink">
                   {formatCurrency(
                     selectedItem.holding.avgCost,
@@ -653,7 +732,11 @@ export function HoldingsView() {
                 </dd>
               </div>
               <div className="flex justify-between py-2.5">
-                <dt className="text-ink-muted">現在値（参考）</dt>
+                <dt className="text-ink-muted">
+                  {selectedItem.holding.market === "FUND"
+                    ? "基準価額（参考）"
+                    : "現在値（参考）"}
+                </dt>
                 <dd className="font-medium text-ink">
                   {formatCurrency(
                     selectedItem.holding.currentPrice,
@@ -667,6 +750,14 @@ export function HoldingsView() {
                   {formatJpy(selectedItem.costJpy)}
                 </dd>
               </div>
+              {selectedItem.holding.dividendMethod && (
+                <div className="flex justify-between py-2.5">
+                  <dt className="text-ink-muted">分配金受取方法</dt>
+                  <dd className="font-medium text-ink">
+                    {selectedItem.holding.dividendMethod}
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between py-2.5">
                 <dt className="text-ink-muted">構成比</dt>
                 <dd className="font-medium text-ink">
@@ -687,7 +778,11 @@ export function HoldingsView() {
                   この銘柄の直近売買記録
                 </h3>
                 <Link
-                  href={`/trades?q=${encodeURIComponent(selectedItem.holding.symbol)}`}
+                  href={`/trades?q=${encodeURIComponent(
+                    selectedItem.holding.market === "FUND"
+                      ? selectedItem.holding.name
+                      : selectedItem.holding.symbol,
+                  )}`}
                   className="text-xs font-semibold text-brand hover:underline"
                 >
                   売買記録で全件見る →
