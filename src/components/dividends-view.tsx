@@ -17,6 +17,11 @@ import {
   getEstimatedDividendTaxRate,
   isNisaAccount,
 } from "@/lib/format";
+import {
+  DIVIDEND_CACHE_TTL_DAYS,
+  buildAutoForecastFromApi,
+  selectAutoFetchTargets,
+} from "@/lib/dividend-cache";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type {
   AccountType,
@@ -57,43 +62,6 @@ const FORECAST_SOURCE_BADGE: Record<
     className: "bg-amber-50 text-amber-800 border-amber-200",
   },
 };
-
-function buildAutoForecastFromApi(
-  item: AutoDividendInfoItem,
-  todayIso: string,
-): DividendForecast | null {
-  if (
-    item.status !== "ok" ||
-    typeof item.annualDividendPerShare !== "number" ||
-    item.annualDividendPerShare <= 0
-  ) {
-    return null;
-  }
-  const exInfo = item.latestExDate
-    ? `最新権利落ち ${formatDateJP(item.latestExDate)}`
-    : "";
-  const countInfo =
-    item.paymentCount && item.paymentCount > 0
-      ? `直近1年実績 ${item.paymentCount}回合計`
-      : "直近1年実績ベース";
-  const jpNote = item.market === "JP" ? "・支払月は権利落ち+3ヶ月目安" : "";
-
-  return {
-    symbol: item.symbol.trim().toUpperCase(),
-    annualDividendPerShare: item.annualDividendPerShare,
-    currency: item.currency ?? (item.market === "US" ? "USD" : "JPY"),
-    paymentMonths:
-      item.paymentMonths && item.paymentMonths.length > 0
-        ? item.paymentMonths
-        : item.market === "US"
-          ? [3, 6, 9, 12]
-          : [6, 12],
-    note: [countInfo, exInfo].filter(Boolean).join(" / ") + jpNote,
-    source: "auto",
-    sourceLabel: item.sourceLabel ?? "Yahoo Finance (直近1年実績)",
-    updatedAt: todayIso,
-  };
-}
 
 interface ForecastRow {
   holding: Holding;
@@ -466,16 +434,22 @@ export function DividendsView() {
           );
         }
 
-        const todayIso = new Date().toISOString().slice(0, 10);
+        const now = new Date();
         const incoming: DividendForecast[] = [];
+        let okCount = 0;
         let noDivCount = 0;
         let errorCount = 0;
 
         for (const item of body.results) {
           if (item.status === "ok") {
-            const fc = buildAutoForecastFromApi(item, todayIso);
-            if (fc) incoming.push(fc);
+            const fc = buildAutoForecastFromApi(item, now);
+            if (fc) {
+              incoming.push(fc);
+              okCount += 1;
+            }
           } else if (item.status === "no_dividend") {
+            const fc = buildAutoForecastFromApi(item, now);
+            if (fc) incoming.push(fc);
             noDivCount += 1;
           } else if (item.status === "error") {
             errorCount += 1;
@@ -492,7 +466,7 @@ export function DividendsView() {
           details.push(`手動設定を保護: ${skippedManualCount}銘柄`);
         }
         if (noDivCount > 0) {
-          details.push(`直近1年無配: ${noDivCount}銘柄`);
+          details.push(`直近1年無配（${DIVIDEND_CACHE_TTL_DAYS}日間キャッシュ）: ${noDivCount}銘柄`);
         }
         if (fundCount > 0) {
           details.push(`投資信託（対象外）: ${fundCount}銘柄`);
@@ -502,11 +476,13 @@ export function DividendsView() {
         }
 
         if (appliedCount > 0) {
+          const updatedLabel =
+            okCount > 0
+              ? `${appliedCount}銘柄の配当情報を最新実績（Yahoo Finance 直近1年合計・有効期限 ${DIVIDEND_CACHE_TTL_DAYS}日間）で更新しました`
+              : `${appliedCount}銘柄の無配状態を確認・キャッシュしました（${DIVIDEND_CACHE_TTL_DAYS}日間再取得を抑制）`;
           setAutoFetchSummary({
             tone: "success",
-            title: options.autoTriggered
-              ? `未設定の保有銘柄（${appliedCount}銘柄）の配当情報を自動取得しました（Yahoo Finance 直近1年実績ベース）`
-              : `${appliedCount}銘柄の配当情報を最新実績（Yahoo Finance 直近1年合計）で更新しました`,
+            title: updatedLabel,
             detail: details.length > 0 ? details.join(" / ") : undefined,
           });
         } else if (errorCount > 0 && errorCount === body.results.length) {
@@ -542,17 +518,19 @@ export function DividendsView() {
     [fundCount, mergeDividendForecasts],
   );
 
-  // In real-data mode, automatically fetch missing JP/US stock dividend info once per session
+  // In real-data mode, automatically fetch missing or expired (7-day TTL) JP/US stock dividend info once per mount
   useEffect(() => {
     if (dataMode !== "real" || fetchableStockTargets.length === 0) return;
 
-    const missingTargets = fetchableStockTargets.filter((t) => {
-      const key = t.symbol.toUpperCase();
-      return !dividendForecasts[key] && !autoSyncedSymbolsRef.current.has(key);
-    });
+    const { targetsToFetch, missingCount, expiredCount } =
+      selectAutoFetchTargets(
+        fetchableStockTargets,
+        dividendForecasts,
+        autoSyncedSymbolsRef.current,
+      );
 
-    if (missingTargets.length === 0) return;
-    for (const t of missingTargets) {
+    if (targetsToFetch.length === 0) return;
+    for (const t of targetsToFetch) {
       autoSyncedSymbolsRef.current.add(t.symbol.toUpperCase());
     }
 
@@ -560,20 +538,26 @@ export function DividendsView() {
     void fetch("/api/dividend-info", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: missingTargets }),
+      body: JSON.stringify({ items: targetsToFetch }),
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((body: { results?: AutoDividendInfoItem[] } | null) => {
         if (cancelled || !body || !Array.isArray(body.results)) return;
-        const todayIso = new Date().toISOString().slice(0, 10);
+        const now = new Date();
         const incoming: DividendForecast[] = [];
+        let okCount = 0;
         let noDivCount = 0;
 
         for (const item of body.results) {
           if (item.status === "ok") {
-            const fc = buildAutoForecastFromApi(item, todayIso);
-            if (fc) incoming.push(fc);
+            const fc = buildAutoForecastFromApi(item, now);
+            if (fc) {
+              incoming.push(fc);
+              okCount += 1;
+            }
           } else if (item.status === "no_dividend") {
+            const fc = buildAutoForecastFromApi(item, now);
+            if (fc) incoming.push(fc);
             noDivCount += 1;
           }
         }
@@ -582,14 +566,22 @@ export function DividendsView() {
           const { appliedCount } = mergeDividendForecasts(incoming, {
             overwriteManual: false,
           });
-          if (appliedCount > 0) {
+          if (appliedCount > 0 && okCount > 0) {
+            const reasonLabel =
+              missingCount > 0 && expiredCount > 0
+                ? "未設定・7日経過の"
+                : expiredCount > 0
+                  ? `${DIVIDEND_CACHE_TTL_DAYS}日経過した`
+                  : "未設定だった";
             const detailParts = [
-              noDivCount > 0 ? `無配: ${noDivCount}銘柄` : null,
-              fundCount > 0 ? `投資信託は手動設定` : null,
+              noDivCount > 0
+                ? `無配確認（${DIVIDEND_CACHE_TTL_DAYS}日間キャッシュ）: ${noDivCount}銘柄`
+                : null,
+              fundCount > 0 ? "投資信託は手動設定" : null,
             ].filter(Boolean);
             setAutoFetchSummary({
               tone: "success",
-              title: `未設定だった ${appliedCount}銘柄の配当情報を自動取得しました（Yahoo Finance 直近1年実績ベース）`,
+              title: `${reasonLabel} ${appliedCount}銘柄の配当情報を自動取得しました（有効期限 ${DIVIDEND_CACHE_TTL_DAYS}日間）`,
               detail:
                 detailParts.length > 0 ? detailParts.join(" / ") : undefined,
             });
@@ -659,11 +651,8 @@ export function DividendsView() {
         return;
       }
       setSingleFetchResult(item);
-      if (item.status === "ok") {
-        const fc = buildAutoForecastFromApi(
-          item,
-          new Date().toISOString().slice(0, 10),
-        );
+      if (item.status === "ok" || item.status === "no_dividend") {
+        const fc = buildAutoForecastFromApi(item, new Date());
         if (fc) {
           setForecastPerShareDraft(String(fc.annualDividendPerShare));
           setForecastMonthsDraft(fc.paymentMonths);
@@ -689,7 +678,7 @@ export function DividendsView() {
     setDraftSourceLabel(undefined);
     setForecastMonthsDraft((prev) =>
       prev.includes(m)
-        ? prev.filter((item) => item !== m)
+        ? prev.filter((x) => x !== m)
         : [...prev, m].sort((a, b) => a - b),
     );
   };
@@ -700,22 +689,31 @@ export function DividendsView() {
     const perShare = Number(forecastPerShareDraft);
     if (!Number.isFinite(perShare) || perShare < 0) return;
 
-    if (perShare === 0) {
+    const now = new Date();
+    const todayIso = now.toISOString().slice(0, 10);
+
+    if (perShare === 0 && draftSource !== "auto") {
       deleteDividendForecast(editingTarget.symbolKey);
     } else {
       const finalSource: DividendForecastSource =
         draftSource === "auto" ? "auto" : "manual";
+      const isNoDividend = perShare === 0;
       upsertDividendForecast({
         symbol: editingTarget.symbolKey,
         annualDividendPerShare: perShare,
         currency: editingTarget.currency,
-        paymentMonths:
-          forecastMonthsDraft.length > 0 ? forecastMonthsDraft : [6, 12],
+        paymentMonths: isNoDividend
+          ? []
+          : forecastMonthsDraft.length > 0
+            ? forecastMonthsDraft
+            : [6, 12],
         note: forecastNoteDraft.trim() || undefined,
         source: finalSource,
         sourceLabel:
           finalSource === "auto" ? draftSourceLabel : "手動設定",
-        updatedAt: new Date().toISOString().slice(0, 10),
+        noDividend: isNoDividend,
+        fetchedAt: finalSource === "auto" ? now.toISOString() : undefined,
+        updatedAt: todayIso,
       });
     }
     setEditingTarget(null);
@@ -851,7 +849,7 @@ export function DividendsView() {
             id="auto-fetch-dividends-btn"
             disabled={autoFetching || fetchableStockTargets.length === 0}
             onClick={() => void runBulkAutoFetch(fetchableStockTargets)}
-            title="日本株・米国株の直近1年配当実績（Yahoo Finance）を一括取得します（手動設定済み銘柄は上書きしません）"
+            title={`日本株・米国株の直近1年配当実績（Yahoo Finance）を一括取得します。自動取得・無配確認は${DIVIDEND_CACHE_TTL_DAYS}日間キャッシュされ、期限経過後に自動更新されます（手動設定済み銘柄は上書きしません）`}
             className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-xs font-semibold text-brand shadow-2xs transition-colors hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
           >
             <svg
@@ -1354,9 +1352,12 @@ export function DividendsView() {
                               {row.forecast?.source && (
                                 <span
                                   title={
-                                    row.forecast.sourceLabel ??
-                                    FORECAST_SOURCE_BADGE[row.forecast.source]
-                                      .label
+                                    row.forecast.source === "auto"
+                                      ? `${row.forecast.sourceLabel ?? FORECAST_SOURCE_BADGE.auto.label}（最終確認: ${formatDateJP(row.forecast.updatedAt)} / ${DIVIDEND_CACHE_TTL_DAYS}日ごとに自動更新）`
+                                      : (row.forecast.sourceLabel ??
+                                        FORECAST_SOURCE_BADGE[
+                                          row.forecast.source
+                                        ].label)
                                   }
                                   className={`inline-flex rounded border px-1 py-0.25 text-[9.5px] font-semibold ${
                                     FORECAST_SOURCE_BADGE[row.forecast.source]
@@ -1370,12 +1371,26 @@ export function DividendsView() {
                                 </span>
                               )}
                             </div>
+                          ) : row.forecast?.noDividend ? (
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="text-xs font-semibold text-ink-secondary">
+                                無配
+                              </span>
+                              <span
+                                title={`${row.forecast.sourceLabel ?? "Yahoo Finance (無配確認)"}（最終確認: ${formatDateJP(row.forecast.updatedAt)} / ${DIVIDEND_CACHE_TTL_DAYS}日ごとに自動更新）`}
+                                className="inline-flex rounded border border-hairline bg-subtle px-1 py-0.25 text-[9.5px] font-semibold text-ink-secondary"
+                              >
+                                自動確認
+                              </span>
+                            </div>
                           ) : (
                             <span className="text-xs text-ink-muted">未設定</span>
                           )}
                         </td>
                         <td className="px-3 py-3 text-xs text-ink-secondary">
-                          {formatPaymentMonths(row.paymentMonths)}
+                          {row.forecast?.noDividend
+                            ? "—"
+                            : formatPaymentMonths(row.paymentMonths)}
                         </td>
                         <td className="tabular-nums px-3 py-3 text-right">
                           <div className="font-bold text-ink">
@@ -1422,10 +1437,10 @@ export function DividendsView() {
               </div>
               <div className="space-y-1 border-t border-hairline bg-subtle/50 px-4 py-2.5 text-[11px] leading-relaxed text-ink-muted">
                 <p>
-                  ※ 自動取得は Yahoo Finance の直近1年間の配当実績（TTM）を集計しています（日本株の支払月は権利落ち月から3ヶ月後で推定）。会社予想配当と異なる場合があるため、必要に応じて「編集」から手動で調整してください。
+                  ※ 自動取得は Yahoo Finance の直近1年間の配当実績（TTM）を集計しています（日本株の支払月は権利落ち月から3ヶ月後で推定）。自動取得および無配確認の結果はブラウザに{DIVIDEND_CACHE_TTL_DAYS}日間キャッシュされ、期限経過後に配当管理画面を開いたタイミングで自動更新されます。
                 </p>
                 <p>
-                  ※ 手動で保存した銘柄は一括自動取得で上書きされません。税引後概算は、日本株NISA 0%・日本株特定 20.315%・米国株NISA 10%・米国株特定 約28.28%（外国税額控除前）で試算しています。
+                  ※ 手動で保存した銘柄は一括自動取得・期限切れ更新の対象外となり上書きされません。税引後概算は、日本株NISA 0%・日本株特定 20.315%・米国株NISA 10%・米国株特定 約28.28%（外国税額控除前）で試算しています。
                 </p>
               </div>
             </div>

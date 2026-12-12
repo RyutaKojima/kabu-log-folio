@@ -204,6 +204,7 @@ export function ChartsView() {
       annualNetJpy,
       receivedJpy,
       hasForecast: Boolean(forecast && forecast.annualDividendPerShare > 0),
+      isNoDividend: Boolean(forecast?.noDividend),
     };
   }, [selectedOption, dividendForecasts, usdJpyRate, dividends]);
 
@@ -462,10 +463,18 @@ export function ChartsView() {
                     <div className="text-[11px] text-ink-muted">
                       年間予想配当（税引後）
                     </div>
-                    <div className="tabular-nums mt-0.5 font-bold text-gain">
+                    <div
+                      className={`tabular-nums mt-0.5 font-bold ${
+                        selectedDividendSummary?.hasForecast
+                          ? "text-gain"
+                          : "text-ink-secondary"
+                      }`}
+                    >
                       {selectedDividendSummary?.hasForecast
                         ? formatJpy(selectedDividendSummary.annualNetJpy)
-                        : "未設定"}
+                        : selectedDividendSummary?.isNoDividend
+                          ? "無配"
+                          : "未設定"}
                     </div>
                   </div>
                   <div>

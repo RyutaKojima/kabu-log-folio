@@ -62,6 +62,8 @@ export interface DividendForecast {
   note?: string;
   source?: DividendForecastSource;
   sourceLabel?: string;
+  noDividend?: boolean; // true when API confirmed no dividend in trailing ~1 year (cached to avoid repeated lookups)
+  fetchedAt?: string; // ISO timestamp of last automatic API fetch (used for 7-day TTL)
   updatedAt: string; // YYYY-MM-DD
 }
 
