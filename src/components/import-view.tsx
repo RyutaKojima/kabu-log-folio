@@ -471,7 +471,7 @@ export function ImportView() {
               />
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              特定・NISA成長・一般預りの複数セクションが混在する SBI 証券のポートフォリオCSV（SaveFile_*.csv）に対応。投資信託や合計行は自動で除外します。
+              株式（特定・NISA成長）と投資信託（特定・新NISA・旧つみたてNISA）が混在する SBI 証券の保有証券CSV（SaveFile_*.csv）をまとめて取り込みます。
             </p>
           </button>
 
@@ -935,10 +935,10 @@ export function ImportView() {
                     </>
                   ) : (
                     <>
-                      <th className="px-3 py-2.5">銘柄 / 口座</th>
-                      <th className="px-3 py-2.5 text-right">保有株数</th>
+                      <th className="px-3 py-2.5">銘柄・ファンド / 口座</th>
+                      <th className="px-3 py-2.5 text-right">保有数量</th>
                       <th className="px-3 py-2.5 text-right">取得単価</th>
-                      <th className="px-3 py-2.5 text-right">現在値</th>
+                      <th className="px-3 py-2.5 text-right">現在値 / 基準価額</th>
                     </>
                   )}
                 </tr>
@@ -996,7 +996,7 @@ export function ImportView() {
                               </span>
                             </td>
                             <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right">
-                              {formatQuantity(row.data.quantity)} ×{" "}
+                              {formatQuantity(row.data.quantity, row.data.market)} ×{" "}
                               {formatCurrency(row.data.price, row.data.currency)}
                             </td>
                             <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
@@ -1034,19 +1034,27 @@ export function ImportView() {
                         {row.data ? (
                           <>
                             <td className="px-3 py-2.5">
-                              <span className="font-mono font-semibold text-brand">
-                                {row.data.symbol}
-                              </span>{" "}
+                              {row.data.market !== "FUND" && (
+                                <span className="mr-1.5 font-mono font-semibold text-brand">
+                                  {row.data.symbol}
+                                </span>
+                              )}
                               <span className="font-medium text-ink">
                                 {row.data.name}
                               </span>
-                              <span className="ml-1.5 inline-flex whitespace-nowrap rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                              <span
+                                className={`ml-1.5 inline-flex whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
+                                  row.data.market === "FUND"
+                                    ? "bg-teal-50 text-teal-800"
+                                    : "bg-subtle text-ink-secondary"
+                                }`}
+                              >
                                 {MARKET_LABELS[row.data.market]} /{" "}
                                 {ACCOUNT_LABELS[row.data.accountType]}
                               </span>
                             </td>
                             <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right font-medium text-ink">
-                              {formatQuantity(row.data.quantity)}
+                              {formatQuantity(row.data.quantity, row.data.market)}
                             </td>
                             <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right text-ink-secondary">
                               {formatCurrency(
@@ -1119,7 +1127,7 @@ export function ImportView() {
                     <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
                       {item.kind === "SBI_TRADES" ? "約定履歴" : "保有証券"}
                     </span>
-                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-muted">
+                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                       {item.encoding}
                     </span>
                   </div>

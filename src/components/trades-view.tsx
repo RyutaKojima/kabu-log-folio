@@ -204,9 +204,10 @@ export function TradesView() {
               }
               className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none"
             >
-              <option value="ALL">すべての市場</option>
+              <option value="ALL">すべての資産</option>
               <option value="JP">日本株</option>
               <option value="US">米国株</option>
+              <option value="FUND">投資信託</option>
             </select>
 
             <select
@@ -222,6 +223,7 @@ export function TradesView() {
               <option value="SPECIFIC">特定口座</option>
               <option value="NISA_GROWTH">NISA（成長投資枠）</option>
               <option value="NISA_TSUMITATE">NISA（つみたて）</option>
+              <option value="NISA_LEGACY">旧NISA・旧つみたてNISA</option>
               <option value="GENERAL">一般口座</option>
             </select>
           </div>

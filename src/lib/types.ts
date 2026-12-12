@@ -1,4 +1,4 @@
-export type Market = "JP" | "US";
+export type Market = "JP" | "US" | "FUND";
 
 export type Currency = "JPY" | "USD";
 
@@ -6,6 +6,7 @@ export type AccountType =
   | "SPECIFIC"
   | "NISA_GROWTH"
   | "NISA_TSUMITATE"
+  | "NISA_LEGACY"
   | "GENERAL";
 
 export type TradeSide = "BUY" | "SELL";
@@ -24,6 +25,8 @@ export interface Holding {
   quantity: number;
   avgCost: number;
   currentPrice: number;
+  priceUnit?: number; // 1 for stocks, 10000 for standard Japanese mutual funds (基準価額 per 10,000口)
+  dividendMethod?: string; // e.g. "再投資" | "受取"
   sector?: string;
   updatedAt: string;
 }

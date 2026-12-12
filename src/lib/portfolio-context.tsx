@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { getHoldingKey } from "./format";
 import {
   DEFAULT_USD_JPY_RATE,
   INITIAL_HOLDINGS,
@@ -182,13 +183,10 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       } else {
         const byKey = new Map<string, Holding>();
         for (const h of current.holdings) {
-          byKey.set(`${h.symbol.toUpperCase()}|${h.accountType}`, h);
+          byKey.set(getHoldingKey(h), h);
         }
         for (const incoming of newHoldings) {
-          byKey.set(
-            `${incoming.symbol.toUpperCase()}|${incoming.accountType}`,
-            incoming,
-          );
+          byKey.set(getHoldingKey(incoming), incoming);
         }
         nextHoldings = Array.from(byKey.values());
       }
