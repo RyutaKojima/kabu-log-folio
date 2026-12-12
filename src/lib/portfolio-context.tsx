@@ -70,6 +70,7 @@ interface PortfolioState {
   privacyMode: boolean;
   themeMode: ThemeMode;
   dataMode: DataMode;
+  dividendIncludeFunds: boolean; // Dividends page: include mutual funds (FUND) in totals/charts/lists
 }
 
 const DEFAULT_STATE: PortfolioState = {
@@ -90,6 +91,7 @@ const DEFAULT_STATE: PortfolioState = {
   privacyMode: false,
   themeMode: "system",
   dataMode: "sample",
+  dividendIncludeFunds: true,
 };
 
 let cachedClientState: PortfolioState | null = null;
@@ -324,6 +326,10 @@ function readClientState(): PortfolioState {
       privacyMode: Boolean(parsed.privacyMode),
       themeMode,
       dataMode,
+      dividendIncludeFunds:
+        typeof parsed.dividendIncludeFunds === "boolean"
+          ? parsed.dividendIncludeFunds
+          : true,
     };
     return cachedClientState;
   } catch {
@@ -395,6 +401,7 @@ interface PortfolioContextValue extends PortfolioState {
   setUsdJpyRate: (rate: number) => void;
   togglePrivacyMode: () => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setDividendIncludeFunds: (include: boolean) => void;
   updateHoldingAvgFxRate: (holdingId: string, avgFxRate?: number) => void;
   applyLiveQuotes: (
     quotes: LiveQuoteItem[],
@@ -530,6 +537,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const setThemeMode = useCallback((mode: ThemeMode) => {
     const current = readClientState();
     writeClientState({ ...current, themeMode: mode });
+  }, []);
+
+  const setDividendIncludeFunds = useCallback((include: boolean) => {
+    const current = readClientState();
+    if (current.dividendIncludeFunds === include) return;
+    writeClientState({ ...current, dividendIncludeFunds: include });
   }, []);
 
   const updateHoldingAvgFxRate = useCallback(
@@ -1280,6 +1293,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
       dataMode: "empty",
+      dividendIncludeFunds: current.dividendIncludeFunds,
     });
   }, []);
 
@@ -1290,6 +1304,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ...DEFAULT_STATE,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
+      dividendIncludeFunds: current.dividendIncludeFunds,
     });
   }, []);
 
@@ -1300,6 +1315,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
+      setDividendIncludeFunds,
       updateHoldingAvgFxRate,
       applyLiveQuotes,
       applySectorUpdates,
@@ -1340,6 +1356,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
+      setDividendIncludeFunds,
       updateHoldingAvgFxRate,
       applyLiveQuotes,
       applySectorUpdates,
