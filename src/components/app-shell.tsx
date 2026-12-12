@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { usePortfolio } from "@/lib/portfolio-context";
-import type { DataMode } from "@/lib/types";
+import type { DataMode, ThemeMode } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 
 interface NavItem {
@@ -146,7 +146,47 @@ const DATA_MODE_META: Record<DataMode, { label: string; badgeClass: string }> = 
   },
 };
 
+const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
+  { value: "system", label: "自動" },
+  { value: "light", label: "ライト" },
+  { value: "dark", label: "ダーク" },
+];
+
 type ConfirmAction = "clear" | "reset" | null;
+
+function EyeIcon({ hidden }: { hidden: boolean }) {
+  return hidden ? (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+      aria-hidden="true"
+    >
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+      <line x1="2" y1="2" x2="22" y2="22" />
+    </svg>
+  ) : (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+      aria-hidden="true"
+    >
+      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -154,17 +194,30 @@ export function AppShell({ children }: { children: ReactNode }) {
     holdings,
     trades,
     dividends,
+    symbolNotes,
     usdJpyRate,
+    privacyMode,
+    themeMode,
     dataMode,
     setUsdJpyRate,
+    togglePrivacyMode,
+    setThemeMode,
+    exportBackupJson,
+    importBackupJson,
     clearAllData,
     resetDemoData,
   } = usePortfolio();
 
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [editingFx, setEditingFx] = useState(false);
   const [fxDraft, setFxDraft] = useState("");
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
 
   const closeOverlay = useCallback(() => {
@@ -172,10 +225,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       setConfirmAction(null);
       return;
     }
+    if (backupModalOpen) {
+      setBackupModalOpen(false);
+      return;
+    }
     setMobileSettingsOpen(false);
-  }, [confirmAction]);
+  }, [confirmAction, backupModalOpen]);
 
-  useBodyScrollLock(mobileSettingsOpen || confirmAction !== null, closeOverlay);
+  useBodyScrollLock(
+    mobileSettingsOpen || backupModalOpen || confirmAction !== null,
+    closeOverlay,
+  );
 
   const flashStatus = (msg: string) => {
     setStatusFeedback(msg);
@@ -190,6 +250,51 @@ export function AppShell({ children }: { children: ReactNode }) {
   const requestClear = () => {
     setMobileSettingsOpen(false);
     setConfirmAction("clear");
+  };
+
+  const openBackupModal = () => {
+    setMobileSettingsOpen(false);
+    setBackupFeedback(null);
+    setBackupModalOpen(true);
+  };
+
+  const handleExportBackup = () => {
+    const json = exportBackupJson();
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `kabu-log-folio-backup-${today}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupFeedback({
+      tone: "success",
+      text: `バックアップファイル（kabu-log-folio-backup-${today}.json）を保存しました。`,
+    });
+    flashStatus("バックアップ保存");
+  };
+
+  const handleImportBackupFile = async (file: File) => {
+    setBackupFeedback(null);
+    try {
+      const text = await file.text();
+      const result = importBackupJson(text);
+      if (result.ok) {
+        setBackupFeedback({
+          tone: "success",
+          text: `復元しました（保有 ${result.counts.holdings}件 / 売買 ${result.counts.trades}件 / 配当 ${result.counts.dividends}件 / 銘柄メモ ${result.counts.symbolNotes}件）。`,
+        });
+        flashStatus("バックアップ復元");
+      } else {
+        setBackupFeedback({ tone: "error", text: result.error });
+      }
+    } catch {
+      setBackupFeedback({
+        tone: "error",
+        text: "ファイルの読み込みに失敗しました。",
+      });
+    }
   };
 
   const executeConfirmedAction = () => {
@@ -227,28 +332,52 @@ export function AppShell({ children }: { children: ReactNode }) {
   const hasRealData =
     dataMode === "real" &&
     (holdings.length > 0 || trades.length > 0 || dividends.length > 0);
+  const noteCount = Object.keys(symbolNotes).length;
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden md:sticky md:top-0 md:flex md:h-screen md:w-64 md:shrink-0 md:flex-col md:border-r md:border-hairline md:bg-card">
-        <div className="flex h-16 items-center gap-2.5 border-b border-hairline px-5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-xs font-bold tracking-tight text-white">
-            KL
-          </div>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-bold tracking-tight text-ink">
-              Kabu Log Folio
+        <div className="flex h-16 items-center justify-between gap-2 border-b border-hairline px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand text-xs font-bold tracking-tight text-white">
+              KL
             </div>
-            <div className="text-[11px] text-ink-muted">
-              株式ポートフォリオ管理
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold tracking-tight text-ink">
+                Kabu Log Folio
+              </div>
+              <div className="text-[11px] text-ink-muted">
+                株式ポートフォリオ管理
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            id="desktop-privacy-toggle"
+            onClick={togglePrivacyMode}
+            title={
+              privacyMode
+                ? "金額マスク中（クリックで表示）"
+                : "金額を隠す（プライバシーモード）"
+            }
+            aria-pressed={privacyMode}
+            aria-label={
+              privacyMode ? "金額マスクを解除" : "金額をマスク（プライバシーモード）"
+            }
+            className={`rounded-lg border p-1.5 transition-colors ${
+              privacyMode
+                ? "border-brand bg-brand-soft text-brand"
+                : "border-hairline bg-card text-ink-muted hover:bg-subtle hover:text-ink"
+            }`}
+          >
+            <EyeIcon hidden={privacyMode} />
+          </button>
         </div>
 
         <nav
           aria-label="メインメニュー"
-          className="flex-1 space-y-1 px-3 py-4"
+          className="flex-1 space-y-1 overflow-y-auto px-3 py-4"
         >
           {NAV_ITEMS.map((item) => {
             const active =
@@ -278,7 +407,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span
                     className={`tabular-nums rounded-md px-1.5 py-0.5 text-xs ${
                       active
-                        ? "bg-white text-brand shadow-2xs"
+                        ? "bg-card text-brand shadow-2xs"
                         : "bg-subtle text-ink-secondary"
                     }`}
                   >
@@ -290,7 +419,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </nav>
 
-        <div className="border-t border-hairline p-4">
+        <div className="border-t border-hairline p-3.5">
           <div className="rounded-lg bg-subtle/80 p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span
@@ -337,7 +466,43 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2.5 text-[11px]">
+            {/* Theme Switcher */}
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-ink-secondary">テーマ</span>
+              <div
+                role="group"
+                aria-label="表示テーマ"
+                className="inline-flex rounded-md border border-hairline bg-card p-0.5 text-[10px]"
+              >
+                {THEME_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    id={`desktop-theme-${opt.value}`}
+                    onClick={() => setThemeMode(opt.value)}
+                    className={`rounded px-1.5 py-0.5 font-semibold transition-colors ${
+                      themeMode === opt.value
+                        ? "bg-brand text-white"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Backup Button */}
+            <button
+              type="button"
+              id="desktop-open-backup"
+              onClick={openBackupModal}
+              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-hairline bg-card px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary transition-colors hover:border-brand hover:bg-brand-soft hover:text-brand"
+            >
+              <span>JSONバックアップ / 復元</span>
+            </button>
+
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
               <button
                 type="button"
                 id="desktop-clear-all"
@@ -370,35 +535,54 @@ export function AppShell({ children }: { children: ReactNode }) {
               Kabu Log Folio
             </div>
             <div className="text-[10px] text-ink-muted">
-              {statusFeedback ?? modeMeta.label}
+              {statusFeedback ??
+                (privacyMode ? `${modeMeta.label}・金額非表示` : modeMeta.label)}
             </div>
           </div>
         </Link>
-        <button
-          type="button"
-          id="mobile-open-settings"
-          onClick={() => {
-            setFxDraft(usdJpyRate.toFixed(2));
-            setMobileSettingsOpen(true);
-          }}
-          aria-label="データ管理・為替設定を開く"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary active:bg-subtle"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="h-4 w-4 text-ink-muted"
-            aria-hidden="true"
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            id="mobile-privacy-toggle"
+            onClick={togglePrivacyMode}
+            aria-pressed={privacyMode}
+            aria-label={
+              privacyMode ? "金額マスクを解除" : "金額を隠す（プライバシーモード）"
+            }
+            className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
+              privacyMode
+                ? "border-brand bg-brand-soft text-brand"
+                : "border-hairline bg-card text-ink-secondary active:bg-subtle"
+            }`}
           >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-          </svg>
-          <span>設定</span>
-        </button>
+            <EyeIcon hidden={privacyMode} />
+          </button>
+          <button
+            type="button"
+            id="mobile-open-settings"
+            onClick={() => {
+              setFxDraft(usdJpyRate.toFixed(2));
+              setMobileSettingsOpen(true);
+            }}
+            aria-label="データ管理・為替・テーマ設定を開く"
+            className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary active:bg-subtle"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-4 w-4 text-ink-muted"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+            </svg>
+            <span>設定</span>
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -443,17 +627,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </nav>
 
-      {/* Mobile Settings Sheet (keeps destructive actions safely tucked away) */}
+      {/* Mobile Settings Sheet */}
       {mobileSettingsOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="mobile-settings-title"
-          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain md:hidden"
           onClick={() => setMobileSettingsOpen(false)}
         >
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="pb-safe w-full rounded-t-2xl border border-hairline bg-card p-5 shadow-xl"
+            className="pb-safe relative z-10 max-h-[88vh] w-full overflow-y-auto rounded-t-2xl border border-hairline bg-card p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -462,7 +647,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   id="mobile-settings-title"
                   className="text-base font-bold text-ink"
                 >
-                  データ管理・為替設定
+                  設定・データ管理
                 </h2>
                 <p className="mt-0.5 text-xs text-ink-muted">
                   すべてのデータはブラウザ内（localStorage）に保存されています
@@ -485,6 +670,48 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 {modeMeta.label}
               </span>
+            </div>
+
+            {/* Theme & Privacy Controls */}
+            <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-xl border border-hairline p-3.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-ink-secondary">
+                  表示テーマ
+                </span>
+                <div className="inline-flex rounded-lg bg-subtle p-0.5">
+                  {THEME_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setThemeMode(opt.value)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        themeMode === opt.value
+                          ? "bg-card text-brand shadow-2xs"
+                          : "text-ink-secondary"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-hairline pt-2.5">
+                <span className="font-semibold text-ink-secondary">
+                  プライバシーモード（金額非表示）
+                </span>
+                <button
+                  type="button"
+                  onClick={togglePrivacyMode}
+                  className={`rounded-lg border px-3 py-1 text-[11px] font-semibold ${
+                    privacyMode
+                      ? "border-brand bg-brand-soft text-brand"
+                      : "border-hairline bg-card text-ink-secondary"
+                  }`}
+                >
+                  {privacyMode ? "ON（マスク中）" : "OFF"}
+                </button>
+              </div>
             </div>
 
             <form
@@ -527,6 +754,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </form>
 
+            <div className="mt-3">
+              <button
+                type="button"
+                id="mobile-open-backup"
+                onClick={openBackupModal}
+                className="w-full rounded-xl border border-brand/30 bg-brand-soft/60 px-4 py-2.5 text-xs font-semibold text-brand"
+              >
+                JSONバックアップ / 復元を開く
+              </button>
+            </div>
+
             <div className="mt-4 space-y-2 border-t border-hairline pt-4">
               <div className="text-[11px] font-semibold text-ink-muted">
                 データリセット（確認ダイアログが表示されます）
@@ -554,6 +792,114 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
+      {/* JSON Backup / Restore Modal */}
+      {backupModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="backup-modal-title"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain sm:items-center sm:p-4"
+          onClick={() => setBackupModalOpen(false)}
+        >
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
+          <div
+            className="relative z-10 w-full max-w-md rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2
+                  id="backup-modal-title"
+                  className="text-base font-bold text-ink"
+                >
+                  JSONバックアップ / 復元
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+                  端末間のデータ移行やブラウザキャッシュ削除に備えて、全データをJSON形式で保存・復元できます。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBackupModalOpen(false)}
+                aria-label="閉じる"
+                className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="tabular-nums mt-4 grid grid-cols-2 gap-2 rounded-xl bg-subtle/70 p-3 text-xs sm:grid-cols-4">
+              <div>
+                <div className="text-[10px] text-ink-muted">保有</div>
+                <div className="font-bold text-ink">{holdings.length}件</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-ink-muted">売買記録</div>
+                <div className="font-bold text-ink">{trades.length}件</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-ink-muted">配当履歴</div>
+                <div className="font-bold text-ink">{dividends.length}件</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-ink-muted">銘柄メモ</div>
+                <div className="font-bold text-ink">{noteCount}件</div>
+              </div>
+            </div>
+
+            {backupFeedback && (
+              <div
+                role="status"
+                className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
+                  backupFeedback.tone === "success"
+                    ? "border-emerald-200 bg-gain-bg text-gain"
+                    : "border-rose-200 bg-loss-bg text-loss"
+                }`}
+              >
+                {backupFeedback.text}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2.5">
+              <button
+                type="button"
+                id="btn-export-backup-json"
+                onClick={handleExportBackup}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+              >
+                JSONファイルとしてバックアップ保存
+              </button>
+
+              <input
+                ref={backupInputRef}
+                id="backup-json-file-input"
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.currentTarget.value = "";
+                  if (file) {
+                    void handleImportBackupFile(file);
+                  }
+                }}
+              />
+              <label
+                htmlFor="backup-json-file-input"
+                id="btn-import-backup-json"
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-hairline bg-card px-4 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-brand hover:bg-brand-soft hover:text-brand"
+              >
+                バックアップJSONから復元（上書き）
+              </label>
+            </div>
+
+            <p className="mt-3 text-[11px] leading-relaxed text-ink-muted">
+              ※ バックアップファイルは端末内にのみ保存され、外部サーバーへは送信されません。
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Confirmation Modal for Destructive Actions */}
       {confirmAction && (
         <div
@@ -561,11 +907,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-modal="true"
           aria-labelledby="confirm-action-title"
           aria-describedby="confirm-action-desc"
-          className="fixed inset-0 z-[60] flex items-center justify-center overscroll-contain bg-ink/45 p-4 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[60] flex items-center justify-center overscroll-contain p-4"
           onClick={() => setConfirmAction(null)}
         >
+          <div aria-hidden="true" className="fixed inset-0 bg-ink/45" />
           <div
-            className="w-full max-w-sm rounded-2xl border border-hairline bg-card p-5 shadow-xl"
+            className="relative z-10 w-full max-w-sm rounded-2xl border border-hairline bg-card p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
@@ -605,14 +952,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                   className="mt-1.5 text-xs leading-relaxed text-ink-secondary"
                 >
                   {confirmAction === "clear"
-                    ? "ブラウザ内に保存されている保有銘柄・売買記録・配当データ・インポート履歴がすべて削除されます。この操作は取り消せません。"
+                    ? "ブラウザ内に保存されている保有銘柄・売買記録・配当データ・メモ・インポート履歴がすべて削除されます。この操作は取り消せません。"
                     : "現在のデータを上書きして、初期のデモ用サンプルデータに戻します。"}
                 </p>
                 {hasRealData && (
                   <div className="tabular-nums mt-2.5 rounded-lg border border-rose-200 bg-loss-bg/70 px-3 py-2 text-[11px] font-medium text-loss">
                     現在の実データ（保有 {holdings.length}件 / 売買{" "}
                     {trades.length}件 / 配当 {dividends.length}
-                    件）が失われます。
+                    件）が失われます。事前にJSONバックアップを保存することをおすすめします。
                   </div>
                 )}
               </div>

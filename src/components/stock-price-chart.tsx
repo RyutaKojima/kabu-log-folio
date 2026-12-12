@@ -718,7 +718,7 @@ export function StockPriceChart({
     svgRectRef.current = null;
   };
 
-  const lineColor = "#16324f";
+  const lineColor = "var(--chart-line)";
   const avgCostY =
     computed && showAvgCost && typeof avgCost === "number" && avgCost > 0
       ? computed.yOfPrice(avgCost)
@@ -732,13 +732,13 @@ export function StockPriceChart({
       <>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={lineColor} stopOpacity="0.16" />
-            <stop offset="100%" stopColor={lineColor} stopOpacity="0.01" />
+            <stop offset="0%" stopColor="var(--chart-line)" stopOpacity="0.18" />
+            <stop offset="100%" stopColor="var(--chart-line)" stopOpacity="0.01" />
           </linearGradient>
         </defs>
 
         {/* Solid opaque canvas backdrop inside SVG to prevent transparent frame flashes */}
-        <rect x={0} y={0} width={width} height={height} fill="#ffffff" />
+        <rect x={0} y={0} width={width} height={height} fill="var(--chart-bg)" />
 
         {/* Horizontal Y Grid Lines */}
         {computed.yTicks.map((tick, idx) => (
@@ -748,7 +748,7 @@ export function StockPriceChart({
               y1={tick.y}
               x2={width - padRight}
               y2={tick.y}
-              stroke="#e4e7ec"
+              stroke="var(--chart-grid)"
               strokeDasharray={idx === 0 ? undefined : "3 3"}
               strokeWidth={1}
             />
@@ -757,7 +757,7 @@ export function StockPriceChart({
               y={tick.y + 4}
               textAnchor="end"
               fontSize={10.5}
-              fill="#596375"
+              fill="var(--chart-axis)"
               className="tabular-nums"
             >
               {formatAxisPrice(tick.value, currency)}
@@ -773,7 +773,7 @@ export function StockPriceChart({
               y1={volumeTop}
               x2={width - padRight}
               y2={volumeTop}
-              stroke="#e4e7ec"
+              stroke="var(--chart-grid)"
               strokeWidth={0.8}
             />
             <text
@@ -781,7 +781,7 @@ export function StockPriceChart({
               y={volumeTop + 10}
               textAnchor="end"
               fontSize={9.5}
-              fill="#596375"
+              fill="var(--chart-axis)"
             >
               出来高
             </text>
@@ -806,7 +806,7 @@ export function StockPriceChart({
                   height={barH}
                   rx={0.8}
                   fill={isUp ? "#047857" : "#be123c"}
-                  fillOpacity={0.28}
+                  fillOpacity={0.32}
                 />
               );
             })}
@@ -827,7 +827,7 @@ export function StockPriceChart({
                   : "middle"
             }
             fontSize={10.5}
-            fill="#596375"
+            fill="var(--chart-axis)"
             className="tabular-nums"
           >
             {tick.label}
@@ -843,7 +843,7 @@ export function StockPriceChart({
               const yHigh = p.yHigh ?? Math.min(yOpen, p.y);
               const yLow = p.yLow ?? Math.max(yOpen, p.y);
               const isUp = p.close >= open;
-              const color = isUp ? "#047857" : "#be123c";
+              const color = isUp ? "#10b981" : "#f43f5e";
               const bodyTop = Math.min(yOpen, p.y);
               const bodyHeight = Math.max(1.4, Math.abs(p.y - yOpen));
               return (
@@ -861,7 +861,7 @@ export function StockPriceChart({
                     y={bodyTop}
                     width={computed.candleWidth}
                     height={bodyHeight}
-                    fill={isUp ? "#ffffff" : color}
+                    fill={isUp ? "var(--chart-bg)" : color}
                     stroke={color}
                     strokeWidth={1.1}
                     rx={0.6}
@@ -921,8 +921,8 @@ export function StockPriceChart({
               width={106}
               height={15}
               rx={4}
-              fill="#eef2ff"
-              stroke="#c7d2fe"
+              fill="var(--chart-cost-bg)"
+              stroke="var(--chart-cost-border)"
               strokeWidth={0.8}
             />
             <text
@@ -931,7 +931,7 @@ export function StockPriceChart({
               textAnchor="middle"
               fontSize={9.5}
               fontWeight={600}
-              fill="#4338ca"
+              fill="var(--chart-cost-ink)"
               className="tabular-nums"
             >
               取得 {formatAxisPrice(avgCost, currency)}

@@ -103,10 +103,17 @@ export function ImportView() {
     importHoldings,
     importDividends,
     undoLastImport,
+    exportBackupJson,
+    importBackupJson,
     clearAllData,
   } = usePortfolio();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    tone: "ok" | "error";
+    text: string;
+  } | null>(null);
   const [kind, setKind] = useState<CsvImportKind>(initialKind);
   const [holdingsMode, setHoldingsMode] = useState<"merge" | "replace">(
     "replace",
@@ -1477,6 +1484,86 @@ export function ImportView() {
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* JSON Backup & Restore Card */}
+      <section className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-ink">
+              全データのバックアップ / 復元（JSON）
+            </h2>
+            <p className="mt-1 text-xs text-ink-secondary">
+              保有銘柄・売買記録・配当実績・予想配当・投資ノート・為替レートを1つのJSONファイルに書き出し、別端末やブラウザへ復元できます。
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="import-export-backup-btn"
+              onClick={() => {
+                const json = exportBackupJson();
+                const blob = new Blob([json], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                const stamp = new Date().toISOString().slice(0, 10);
+                a.href = url;
+                a.download = `kabu-log-folio-backup-${stamp}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                setBackupNotice({
+                  tone: "ok",
+                  text: `バックアップファイル（kabu-log-folio-backup-${stamp}.json）を保存しました。`,
+                });
+              }}
+              className="rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:bg-subtle"
+            >
+              JSONを書き出す
+            </button>
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.currentTarget.value = "";
+                if (!file) return;
+                void file.text().then((text) => {
+                  const res = importBackupJson(text);
+                  if (res.ok) {
+                    setBackupNotice({
+                      tone: "ok",
+                      text: `復元しました（保有 ${res.counts.holdings}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件）。`,
+                    });
+                  } else {
+                    setBackupNotice({ tone: "error", text: res.error });
+                  }
+                });
+              }}
+            />
+            <button
+              type="button"
+              id="import-restore-backup-btn"
+              onClick={() => backupInputRef.current?.click()}
+              className="rounded-lg bg-brand px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+            >
+              JSONから復元
+            </button>
+          </div>
+        </div>
+        {backupNotice && (
+          <div
+            role="status"
+            className={`mt-3 rounded-lg border px-3.5 py-2 text-xs font-medium ${
+              backupNotice.tone === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-rose-200 bg-loss-bg text-loss"
+            }`}
+          >
+            {backupNotice.text}
+          </div>
         )}
       </section>
     </div>

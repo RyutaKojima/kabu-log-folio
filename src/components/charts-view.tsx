@@ -12,7 +12,7 @@ import {
   evaluateHolding,
   formatCurrency,
   formatDateJP,
-  formatJpy,
+  formatJpyMasked,
   formatPercent,
   formatQuantity,
   getDividendSymbolKey,
@@ -48,7 +48,9 @@ export function ChartsView() {
     trades,
     dividends,
     dividendForecasts,
+    symbolNotes,
     usdJpyRate,
+    privacyMode,
     dataMode,
   } = usePortfolio();
 
@@ -424,7 +426,10 @@ export function ChartsView() {
                         評価額 / 評価損益
                       </div>
                       <div className="tabular-nums text-base font-bold text-ink">
-                        {formatJpy(selectedOption.totalMarketValueJpy)}
+                        {formatJpyMasked(
+                          selectedOption.totalMarketValueJpy,
+                          privacyMode,
+                        )}
                       </div>
                       <div
                         className={`tabular-nums text-xs font-semibold ${
@@ -433,8 +438,12 @@ export function ChartsView() {
                             : "text-loss"
                         }`}
                       >
-                        {formatJpy(selectedOption.totalPnlJpy, true)} (
-                        {formatPercent(selectedOption.totalPnlRatio)})
+                        {formatJpyMasked(
+                          selectedOption.totalPnlJpy,
+                          privacyMode,
+                          true,
+                        )}{" "}
+                        ({formatPercent(selectedOption.totalPnlRatio)})
                       </div>
                     </div>
                   )}
@@ -476,7 +485,10 @@ export function ChartsView() {
                       }`}
                     >
                       {selectedDividendSummary?.hasForecast
-                        ? formatJpy(selectedDividendSummary.annualNetJpy)
+                        ? formatJpyMasked(
+                            selectedDividendSummary.annualNetJpy,
+                            privacyMode,
+                          )
                         : selectedDividendSummary?.isNoDividend
                           ? "無配"
                           : "未設定"}
@@ -489,11 +501,82 @@ export function ChartsView() {
                     <div className="tabular-nums mt-0.5 font-bold text-ink">
                       {selectedDividendSummary &&
                       selectedDividendSummary.receivedJpy > 0
-                        ? formatJpy(selectedDividendSummary.receivedJpy)
+                        ? formatJpyMasked(
+                            selectedDividendSummary.receivedJpy,
+                            privacyMode,
+                          )
                         : "—"}
                     </div>
                   </div>
                 </div>
+
+                {/* Saved Investment Note Card (if present) */}
+                {(() => {
+                  const note = symbolNotes[selectedOption.key];
+                  if (!note) return null;
+                  const targetDiff =
+                    note.targetPrice && selectedOption.currentPrice > 0
+                      ? (note.targetPrice - selectedOption.currentPrice) /
+                        selectedOption.currentPrice
+                      : null;
+                  const stopDiff =
+                    note.stopPrice && selectedOption.currentPrice > 0
+                      ? (note.stopPrice - selectedOption.currentPrice) /
+                        selectedOption.currentPrice
+                      : null;
+                  return (
+                    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-amber-800">
+                          投資ノート
+                        </span>
+                        <div className="tabular-nums flex flex-wrap items-center gap-2 text-[11px]">
+                          {note.targetPrice && (
+                            <span className="rounded bg-card px-2 py-0.5 text-ink">
+                              目標{" "}
+                              <strong>
+                                {formatCurrency(
+                                  note.targetPrice,
+                                  selectedOption.currency,
+                                )}
+                              </strong>
+                              {targetDiff !== null && (
+                                <span
+                                  className={`ml-1 font-semibold ${
+                                    targetDiff >= 0 ? "text-gain" : "text-loss"
+                                  }`}
+                                >
+                                  ({formatPercent(targetDiff)})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          {note.stopPrice && (
+                            <span className="rounded bg-card px-2 py-0.5 text-ink">
+                              見直し{" "}
+                              <strong>
+                                {formatCurrency(
+                                  note.stopPrice,
+                                  selectedOption.currency,
+                                )}
+                              </strong>
+                              {stopDiff !== null && (
+                                <span className="ml-1 text-ink-muted">
+                                  ({formatPercent(stopDiff)})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {note.thesis && (
+                        <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-ink">
+                          {note.thesis}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Price + Trade Timing Chart */}
                 <div className="mt-4">
@@ -591,6 +674,15 @@ export function ChartsView() {
                             <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-secondary">
                               {ACCOUNT_LABELS[trade.accountType]}
                             </span>
+                            {trade.tags &&
+                              trade.tags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand"
+                                >
+                                  #{tag}
+                                </span>
+                              ))}
                             {trade.memo && (
                               <span className="text-ink-muted">
                                 — {trade.memo}
@@ -609,7 +701,10 @@ export function ChartsView() {
                                 </span>
                               )}
                             <span className="font-bold text-ink">
-                              {formatJpy(trade.settlementAmountJpy)}
+                              {formatJpyMasked(
+                                trade.settlementAmountJpy,
+                                privacyMode,
+                              )}
                             </span>
                           </div>
                         </li>
