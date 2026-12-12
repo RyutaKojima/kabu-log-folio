@@ -136,3 +136,97 @@ export function evaluateHolding(
     pnlRatio,
   };
 }
+
+export function getDividendSymbolKey(
+  item: Pick<Holding, "market" | "symbol" | "name">,
+): string {
+  if (item.market === "FUND") {
+    return item.name.trim().replace(/\s+/g, " ");
+  }
+  return item.symbol.trim().toUpperCase();
+}
+
+export function isNisaAccount(accountType: AccountType): boolean {
+  return (
+    accountType === "NISA_GROWTH" ||
+    accountType === "NISA_TSUMITATE" ||
+    accountType === "NISA_LEGACY"
+  );
+}
+
+/**
+ * Estimated effective dividend withholding tax rate for JP individual investors:
+ * - JP / FUND in NISA: 0%
+ * - JP / FUND in taxable (SPECIFIC / GENERAL): 20.315%
+ * - US in NISA: 10% (US withholding only)
+ * - US in taxable: 1 - (1 - 0.10) * (1 - 0.20315) ≈ 28.2835% (before foreign tax credit)
+ */
+export function getEstimatedDividendTaxRate(
+  market: Market,
+  accountType: AccountType,
+): number {
+  const nisa = isNisaAccount(accountType);
+  if (market === "US") {
+    return nisa ? 0.1 : 1 - 0.9 * (1 - 0.20315);
+  }
+  return nisa ? 0 : 0.20315;
+}
+
+export interface HoldingDividendEstimate {
+  annualGrossNative: number;
+  annualNetNative: number;
+  annualGrossJpy: number;
+  annualNetJpy: number;
+  yieldOnCostGross: number;
+  yieldOnCostNet: number;
+  yieldOnMarketGross: number;
+  yieldOnMarketNet: number;
+  taxRate: number;
+}
+
+export function estimateHoldingDividend(
+  holding: Holding,
+  annualDividendPerShare: number,
+  usdJpyRate: number,
+): HoldingDividendEstimate {
+  const fx = holding.currency === "USD" ? usdJpyRate : 1;
+  const unitDivisor =
+    holding.priceUnit ?? (holding.market === "FUND" ? 10000 : 1);
+  const annualGrossNative =
+    (Math.max(0, annualDividendPerShare) * holding.quantity) / unitDivisor;
+  const taxRate = getEstimatedDividendTaxRate(
+    holding.market,
+    holding.accountType,
+  );
+  const annualNetNative = annualGrossNative * (1 - taxRate);
+  const annualGrossJpy = annualGrossNative * fx;
+  const annualNetJpy = annualNetNative * fx;
+
+  const { costJpy, marketValueJpy } = evaluateHolding(holding, usdJpyRate);
+  const yieldOnCostGross = costJpy > 0 ? annualGrossJpy / costJpy : 0;
+  const yieldOnCostNet = costJpy > 0 ? annualNetJpy / costJpy : 0;
+  const yieldOnMarketGross =
+    marketValueJpy > 0 ? annualGrossJpy / marketValueJpy : 0;
+  const yieldOnMarketNet =
+    marketValueJpy > 0 ? annualNetJpy / marketValueJpy : 0;
+
+  return {
+    annualGrossNative,
+    annualNetNative,
+    annualGrossJpy,
+    annualNetJpy,
+    yieldOnCostGross,
+    yieldOnCostNet,
+    yieldOnMarketGross,
+    yieldOnMarketNet,
+    taxRate,
+  };
+}
+
+export function formatPaymentMonths(months: number[]): string {
+  const sorted = Array.from(
+    new Set(months.filter((m) => Number.isInteger(m) && m >= 1 && m <= 12)),
+  ).sort((a, b) => a - b);
+  if (sorted.length === 0) return "未設定";
+  return sorted.map((m) => `${m}月`).join("・");
+}

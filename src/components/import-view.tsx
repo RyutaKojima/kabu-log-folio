@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useRef, useState, type DragEvent } from "react";
 import {
   ACCOUNT_LABELS,
@@ -14,17 +15,20 @@ import {
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import {
+  SAMPLE_SBI_DIVIDENDS_CSV,
   SAMPLE_SBI_HOLDINGS_CSV,
   SAMPLE_SBI_TRADES_CSV,
   buildMaskedCsvStructureSummary,
   decodeCsvFile,
   parseCsvMatrix,
   parseHoldingsWithManualMapping,
+  parseSbiDividendsCsv,
   parseSbiHoldingsCsv,
   parseSbiTradesCsv,
 } from "@/lib/sbi-csv-parser";
 import type {
   CsvImportKind,
+  DividendRecord,
   Holding,
   HoldingsColumnMapping,
   ParsedCsvResult,
@@ -45,6 +49,13 @@ type ActivePreview =
       rawText: string;
       encoding: string;
       result: ParsedCsvResult<Holding>;
+    }
+  | {
+      kind: "SBI_DIVIDENDS";
+      fileName: string;
+      rawText: string;
+      encoding: string;
+      result: ParsedCsvResult<DividendRecord>;
     };
 
 function buildDefaultMapping(text: string): HoldingsColumnMapping {
@@ -65,18 +76,29 @@ function buildDefaultMapping(text: string): HoldingsColumnMapping {
 }
 
 export function ImportView() {
+  const searchParams = useSearchParams();
+  const initialKindParam = searchParams.get("kind");
+  const initialKind: CsvImportKind =
+    initialKindParam === "SBI_TRADES" ||
+    initialKindParam === "SBI_HOLDINGS" ||
+    initialKindParam === "SBI_DIVIDENDS"
+      ? initialKindParam
+      : "SBI_HOLDINGS";
+
   const {
     trades,
+    dividends,
     importHistory,
     usdJpyRate,
     dataMode,
     importTrades,
     importHoldings,
+    importDividends,
     clearAllData,
   } = usePortfolio();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [kind, setKind] = useState<CsvImportKind>("SBI_HOLDINGS");
+  const [kind, setKind] = useState<CsvImportKind>(initialKind);
   const [holdingsMode, setHoldingsMode] = useState<"merge" | "replace">(
     "replace",
   );
@@ -127,6 +149,23 @@ export function ImportView() {
       );
       setPreview({
         kind: "SBI_TRADES",
+        fileName,
+        rawText: text,
+        encoding,
+        result,
+      });
+      setShowMapping(false);
+      setMapping(null);
+    } else if (targetKind === "SBI_DIVIDENDS") {
+      const result = parseSbiDividendsCsv(
+        text,
+        encoding,
+        dataMode === "sample" ? [] : dividends,
+        usdJpyRate,
+        `SBI証券 CSV (${fileName})`,
+      );
+      setPreview({
+        kind: "SBI_DIVIDENDS",
         fileName,
         rawText: text,
         encoding,
@@ -195,6 +234,13 @@ export function ImportView() {
         "SaveFile_20261211_sample.csv",
         "SBI_HOLDINGS",
       );
+    } else if (kind === "SBI_DIVIDENDS") {
+      processCsvText(
+        SAMPLE_SBI_DIVIDENDS_CSV,
+        "UTF-8 (配当履歴サンプル)",
+        "dividends_2026_sample.csv",
+        "SBI_DIVIDENDS",
+      );
     } else {
       processCsvText(
         SAMPLE_SBI_TRADES_CSV,
@@ -207,11 +253,17 @@ export function ImportView() {
 
   const handleDownloadSample = () => {
     const content =
-      kind === "SBI_HOLDINGS" ? SAMPLE_SBI_HOLDINGS_CSV : SAMPLE_SBI_TRADES_CSV;
+      kind === "SBI_HOLDINGS"
+        ? SAMPLE_SBI_HOLDINGS_CSV
+        : kind === "SBI_DIVIDENDS"
+          ? SAMPLE_SBI_DIVIDENDS_CSV
+          : SAMPLE_SBI_TRADES_CSV;
     const fileName =
       kind === "SBI_HOLDINGS"
         ? "SaveFile_sbi_holdings_sample.csv"
-        : "sbi_yakujo_sample.csv";
+        : kind === "SBI_DIVIDENDS"
+          ? "sbi_dividends_sample.csv"
+          : "sbi_yakujo_sample.csv";
     const blob = new Blob(["\uFEFF" + content], {
       type: "text/csv;charset=utf-8",
     });
@@ -316,6 +368,35 @@ export function ImportView() {
       });
       setPreview(null);
       setShowMapping(false);
+    } else if (preview.kind === "SBI_DIVIDENDS") {
+      const validDividends = preview.result.rows
+        .filter(
+          (r): r is typeof r & { data: DividendRecord } =>
+            r.status === "valid" && Boolean(r.data),
+        )
+        .map((r) => r.data);
+
+      if (validDividends.length === 0) return;
+
+      importDividends(validDividends, {
+        id: `imp-${Date.now()}`,
+        importedAt: now,
+        fileName: preview.fileName,
+        kind: "SBI_DIVIDENDS",
+        encoding: preview.result.encoding,
+        importedCount: validDividends.length,
+        skippedCount: preview.result.duplicateCount,
+        errorCount: preview.result.errorCount,
+      });
+
+      setCompletedBanner({
+        kind: "SBI_DIVIDENDS",
+        importedCount: validDividends.length,
+        skippedCount: preview.result.duplicateCount,
+        fileName: preview.fileName,
+      });
+      setPreview(null);
+      setShowMapping(false);
     } else {
       const validHoldings = preview.result.rows
         .filter(
@@ -371,7 +452,7 @@ export function ImportView() {
             CSVインポート
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            SBI証券の保有証券CSV（SaveFile）および約定履歴CSVを取り込めます（Shift_JIS / UTF-8 自動判別）。
+            SBI証券の保有証券CSV（SaveFile）、約定履歴CSV、配当金・分配金履歴CSVを取り込めます（Shift_JIS / UTF-8 自動判別）。
           </p>
         </div>
 
@@ -380,7 +461,7 @@ export function ImportView() {
             type="button"
             id="import-clear-sample-btn"
             onClick={clearAllData}
-            className="inline-flex items-center justify-center self-start rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:border-border-strong hover:bg-subtle hover:text-ink sm:self-auto"
+            className="inline-flex shrink-0 items-center justify-center self-start whitespace-nowrap rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:border-border-strong hover:bg-subtle hover:text-ink sm:self-auto"
           >
             サンプルを消して空から始める
           </button>
@@ -427,12 +508,20 @@ export function ImportView() {
             </div>
           </div>
           <Link
-            href={completedBanner.kind === "SBI_TRADES" ? "/trades" : "/"}
+            href={
+              completedBanner.kind === "SBI_TRADES"
+                ? "/trades"
+                : completedBanner.kind === "SBI_DIVIDENDS"
+                  ? "/dividends"
+                  : "/"
+            }
             className="inline-flex shrink-0 items-center justify-center rounded-lg bg-gain px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
           >
             {completedBanner.kind === "SBI_TRADES"
               ? "売買記録で確認する →"
-              : "保有銘柄一覧で確認する →"}
+              : completedBanner.kind === "SBI_DIVIDENDS"
+                ? "配当管理で確認する →"
+                : "保有銘柄一覧で確認する →"}
           </Link>
         </div>
       )}
@@ -446,7 +535,7 @@ export function ImportView() {
           取り込む CSV の種別を選択
         </div>
 
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <button
             type="button"
             id="import-kind-holdings"
@@ -462,7 +551,7 @@ export function ImportView() {
                 SBI証券 保有証券CSV（SaveFile）
               </span>
               <span
-                className={`h-4 w-4 rounded-full border-2 ${
+                className={`h-4 w-4 shrink-0 rounded-full border-2 ${
                   kind === "SBI_HOLDINGS"
                     ? "border-brand bg-brand shadow-[inset_0_0_0_2px_white]"
                     : "border-border-strong"
@@ -471,7 +560,7 @@ export function ImportView() {
               />
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              株式（特定・NISA成長）と投資信託（特定・新NISA・旧つみたてNISA）が混在する SBI 証券の保有証券CSV（SaveFile_*.csv）をまとめて取り込みます。
+              株式（特定・NISA成長）と投資信託（特定・新NISA・旧つみたてNISA）が混在する保有証券CSVをまとめて取り込みます。
             </p>
           </button>
 
@@ -490,7 +579,7 @@ export function ImportView() {
                 SBI証券 約定履歴CSV
               </span>
               <span
-                className={`h-4 w-4 rounded-full border-2 ${
+                className={`h-4 w-4 shrink-0 rounded-full border-2 ${
                   kind === "SBI_TRADES"
                     ? "border-brand bg-brand shadow-[inset_0_0_0_2px_white]"
                     : "border-border-strong"
@@ -499,7 +588,35 @@ export function ImportView() {
               />
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
-              国内株式・外国株式（米国株）の約定履歴CSVを「売買記録」に追加します。既存データと一致する行は自動で重複判定します。
+              国内株式・米国株式・投資信託の約定履歴CSVを「売買記録」に追加します。既存データと一致する行は自動で重複判定します。
+            </p>
+          </button>
+
+          <button
+            type="button"
+            id="import-kind-dividends"
+            onClick={() => handleKindChange("SBI_DIVIDENDS")}
+            className={`rounded-xl border p-4 text-left transition-all ${
+              kind === "SBI_DIVIDENDS"
+                ? "border-brand bg-brand-soft/60 ring-1 ring-brand"
+                : "border-hairline bg-card hover:border-border-strong hover:bg-subtle/40"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-ink">
+                SBI証券 配当金・分配金履歴CSV
+              </span>
+              <span
+                className={`h-4 w-4 shrink-0 rounded-full border-2 ${
+                  kind === "SBI_DIVIDENDS"
+                    ? "border-brand bg-brand shadow-[inset_0_0_0_2px_white]"
+                    : "border-border-strong"
+                }`}
+                aria-hidden="true"
+              />
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
+              国内株・米国株・投資信託の配当金・分配金の受取履歴を取り込み、「配当管理」に反映します。重複行は自動スキップします。
             </p>
           </button>
         </div>
@@ -527,6 +644,11 @@ export function ImportView() {
             <li>
               <strong className="text-ink">米国株式 約定履歴CSV:</strong>{" "}
               外貨建商品取引サイト →「口座管理」→「取引履歴」→「約定履歴」→{" "}
+              <strong>「CSVダウンロード」</strong>
+            </li>
+            <li>
+              <strong className="text-ink">配当金・分配金履歴CSV:</strong>{" "}
+              「口座管理」→「取引履歴」→「配当金・分配金履歴」で期間を指定して照会 →{" "}
               <strong>「CSVダウンロード」</strong>
             </li>
           </ul>
@@ -933,6 +1055,14 @@ export function ImportView() {
                       <th className="px-3 py-2.5 text-right">数量 × 単価</th>
                       <th className="px-3 py-2.5 text-right">受渡金額(円)</th>
                     </>
+                  ) : preview.kind === "SBI_DIVIDENDS" ? (
+                    <>
+                      <th className="px-3 py-2.5">入金日</th>
+                      <th className="px-3 py-2.5">銘柄 / 口座</th>
+                      <th className="px-3 py-2.5 text-right">税引前</th>
+                      <th className="px-3 py-2.5 text-right">税額</th>
+                      <th className="px-3 py-2.5 text-right">受取額(円換算)</th>
+                    </>
                   ) : (
                     <>
                       <th className="px-3 py-2.5">銘柄・ファンド / 口座</th>
@@ -1018,7 +1148,70 @@ export function ImportView() {
                         )}
                       </tr>
                     ))
-                  : preview.result.rows.map((row) => (
+                  : preview.kind === "SBI_DIVIDENDS"
+                    ? preview.result.rows.map((row) => (
+                        <tr
+                          key={row.rowNumber}
+                          className={
+                            row.status === "duplicate"
+                              ? "bg-amber-50/40 text-ink-muted"
+                              : row.status === "error"
+                                ? "bg-loss-bg/50"
+                                : ""
+                          }
+                        >
+                          <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-ink-muted">
+                            {row.rowNumber}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <StatusBadge status={row.status} />
+                            {row.reason && (
+                              <div className="mt-0.5 text-[11px] text-ink-muted">
+                                {row.reason}
+                              </div>
+                            )}
+                          </td>
+                          {row.data ? (
+                            <>
+                              <td className="tabular-nums whitespace-nowrap px-3 py-2.5">
+                                {formatDateJP(row.data.paymentDate)}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {row.data.market !== "FUND" &&
+                                  row.data.symbol && (
+                                    <span className="mr-1.5 font-mono font-semibold text-brand">
+                                      {row.data.symbol}
+                                    </span>
+                                  )}
+                                <span className="font-medium text-ink">
+                                  {row.data.name}
+                                </span>
+                                <span className="ml-1.5 inline-flex whitespace-nowrap rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                                  {MARKET_LABELS[row.data.market]} /{" "}
+                                  {ACCOUNT_LABELS[row.data.accountType]}
+                                </span>
+                              </td>
+                              <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right">
+                                {formatCurrency(
+                                  row.data.grossAmount,
+                                  row.data.currency,
+                                )}
+                              </td>
+                              <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right text-ink-muted">
+                                {formatCurrency(row.data.tax, row.data.currency)}
+                              </td>
+                              <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right font-semibold text-gain">
+                                {formatJpy(row.data.netAmountJpy)}
+                              </td>
+                            </>
+                          ) : (
+                            <td colSpan={5} className="px-3 py-2.5 text-loss">
+                              {row.rawSummary}
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    : preview.result.rows.map((row) => (
                       <tr
                         key={row.rowNumber}
                         className={row.status === "error" ? "bg-loss-bg/50" : ""}
@@ -1133,7 +1326,11 @@ export function ImportView() {
                       {item.fileName}
                     </span>
                     <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
-                      {item.kind === "SBI_TRADES" ? "約定履歴" : "保有証券"}
+                      {item.kind === "SBI_TRADES"
+                        ? "約定履歴"
+                        : item.kind === "SBI_DIVIDENDS"
+                          ? "配当履歴"
+                          : "保有証券"}
                     </span>
                     <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                       {item.encoding}
