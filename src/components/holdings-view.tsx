@@ -351,7 +351,24 @@ export function HoldingsView() {
       </section>
 
       {/* Holdings List */}
-      {filteredHoldings.length === 0 ? (
+      {holdings.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border-strong bg-card px-6 py-12 text-center">
+          <p className="text-sm font-semibold text-ink">
+            保有銘柄データがまだ登録されていません
+          </p>
+          <p className="mt-1.5 text-xs text-ink-secondary">
+            SBI証券からダウンロードした保有証券CSV（SaveFile_*.csv）を読み込むと、ここに一覧表示されます。
+          </p>
+          <div className="mt-4 flex justify-center">
+            <Link
+              href="/import"
+              className="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+            >
+              CSVインポート画面へ進む →
+            </Link>
+          </div>
+        </div>
+      ) : filteredHoldings.length === 0 ? (
         <div className="rounded-xl border border-hairline bg-card px-6 py-12 text-center">
           <p className="text-sm font-medium text-ink">
             条件に一致する保有銘柄がありません。

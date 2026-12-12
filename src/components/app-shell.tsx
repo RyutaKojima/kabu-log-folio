@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { usePortfolio } from "@/lib/portfolio-context";
+import type { DataMode } from "@/lib/types";
 
 interface NavItem {
   href: string;
@@ -84,15 +85,63 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const DATA_MODE_META: Record<DataMode, { label: string; badgeClass: string }> = {
+  sample: {
+    label: "サンプル表示",
+    badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  real: {
+    label: "実データ（ローカル）",
+    badgeClass: "bg-gain-bg text-gain border-emerald-200",
+  },
+  empty: {
+    label: "データなし",
+    badgeClass: "bg-subtle text-ink-secondary border-hairline",
+  },
+};
+
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { holdings, trades, usdJpyRate, resetDemoData } = usePortfolio();
-  const [justReset, setJustReset] = useState(false);
+  const {
+    holdings,
+    trades,
+    usdJpyRate,
+    dataMode,
+    setUsdJpyRate,
+    clearAllData,
+    resetDemoData,
+  } = usePortfolio();
+
+  const [editingFx, setEditingFx] = useState(false);
+  const [fxDraft, setFxDraft] = useState("");
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
+
+  const flashStatus = (msg: string) => {
+    setStatusFeedback(msg);
+    window.setTimeout(() => setStatusFeedback(null), 1800);
+  };
 
   const handleReset = () => {
     resetDemoData();
-    setJustReset(true);
-    window.setTimeout(() => setJustReset(false), 1800);
+    flashStatus("サンプル復元");
+  };
+
+  const handleClear = () => {
+    clearAllData();
+    flashStatus("全クリア済");
+  };
+
+  const startFxEdit = () => {
+    setFxDraft(usdJpyRate.toFixed(2));
+    setEditingFx(true);
+  };
+
+  const commitFxEdit = () => {
+    const num = Number(fxDraft);
+    if (Number.isFinite(num) && num > 0 && num < 1000) {
+      setUsdJpyRate(num);
+    }
+    setEditingFx(false);
   };
 
   const getBadgeCount = (href: string): number | null => {
@@ -100,6 +149,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (href === "/trades") return trades.length;
     return null;
   };
+
+  const modeMeta = DATA_MODE_META[dataMode];
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
@@ -165,21 +216,67 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <div className="border-t border-hairline p-4">
           <div className="rounded-lg bg-subtle/80 p-3 text-xs">
-            <div className="flex items-center justify-between text-ink-secondary">
-              <span>参考レート</span>
-              <span className="tabular-nums font-semibold text-ink">
-                1 USD = ¥{usdJpyRate.toFixed(2)}
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${modeMeta.badgeClass}`}
+              >
+                {statusFeedback ?? modeMeta.label}
               </span>
+              <span className="text-[10px] text-ink-muted">ブラウザ内保存</span>
             </div>
-            <div className="mt-2 flex items-center justify-between border-t border-hairline pt-2 text-[11px] text-ink-muted">
-              <span>画面POC（ブラウザ保存）</span>
+
+            <div className="mt-2.5 flex items-center justify-between text-ink-secondary">
+              <span>USD/JPY</span>
+              {editingFx ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitFxEdit();
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    id="desktop-fx-input"
+                    type="number"
+                    step="0.1"
+                    min="50"
+                    max="500"
+                    value={fxDraft}
+                    onChange={(e) => setFxDraft(e.target.value)}
+                    onBlur={commitFxEdit}
+                    autoFocus
+                    className="tabular-nums w-16 rounded border border-brand bg-card px-1.5 py-0.5 text-right text-xs font-semibold text-ink focus:outline-none"
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  id="desktop-fx-edit"
+                  onClick={startFxEdit}
+                  title="クリックして参考為替レートを変更"
+                  className="tabular-nums font-semibold text-ink underline-offset-2 hover:text-brand hover:underline"
+                >
+                  ¥{usdJpyRate.toFixed(2)}
+                </button>
+              )}
+            </div>
+
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2.5 text-[11px]">
+              <button
+                type="button"
+                id="desktop-clear-all"
+                onClick={handleClear}
+                className="font-medium text-ink-secondary underline-offset-2 hover:text-loss hover:underline"
+              >
+                全データクリア
+              </button>
               <button
                 type="button"
                 id="desktop-reset-poc"
                 onClick={handleReset}
                 className="font-medium text-brand underline-offset-2 hover:underline"
               >
-                {justReset ? "復元済" : "初期化"}
+                サンプル復元
               </button>
             </div>
           </div>
@@ -192,21 +289,31 @@ export function AppShell({ children }: { children: ReactNode }) {
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-brand text-[11px] font-bold text-white">
             KL
           </span>
-          <span className="text-sm font-bold tracking-tight text-ink">
-            Kabu Log Folio
-          </span>
+          <div className="leading-tight">
+            <div className="text-sm font-bold tracking-tight text-ink">
+              Kabu Log Folio
+            </div>
+            <div className="text-[10px] text-ink-muted">
+              {statusFeedback ?? modeMeta.label}
+            </div>
+          </div>
         </Link>
-        <div className="flex items-center gap-2.5 text-xs">
-          <span className="tabular-nums rounded-md bg-subtle px-2 py-1 font-medium text-ink-secondary">
-            $1=¥{usdJpyRate.toFixed(1)}
-          </span>
+        <div className="flex items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            id="mobile-clear-all"
+            onClick={handleClear}
+            className="rounded-md border border-hairline bg-card px-2 py-1 text-[11px] font-medium text-ink-secondary active:bg-subtle"
+          >
+            全クリア
+          </button>
           <button
             type="button"
             id="mobile-reset-poc"
             onClick={handleReset}
-            className="rounded-md border border-hairline bg-card px-2 py-1 font-medium text-ink-secondary active:bg-subtle"
+            className="rounded-md border border-hairline bg-card px-2 py-1 text-[11px] font-medium text-brand active:bg-subtle"
           >
-            {justReset ? "復元済" : "初期化"}
+            サンプル
           </button>
         </div>
       </header>

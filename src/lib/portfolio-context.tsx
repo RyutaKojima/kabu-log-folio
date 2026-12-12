@@ -14,15 +14,16 @@ import {
   INITIAL_IMPORT_HISTORY,
   INITIAL_TRADES,
 } from "./mock-data";
-import type { Holding, ImportHistoryItem, Trade } from "./types";
+import type { DataMode, Holding, ImportHistoryItem, Trade } from "./types";
 
-const STORAGE_KEY = "kabu-log-folio:poc:v1";
+const STORAGE_KEY = "kabu-log-folio:poc:v2";
 
 interface PortfolioState {
   holdings: Holding[];
   trades: Trade[];
   importHistory: ImportHistoryItem[];
   usdJpyRate: number;
+  dataMode: DataMode;
 }
 
 const DEFAULT_STATE: PortfolioState = {
@@ -30,6 +31,7 @@ const DEFAULT_STATE: PortfolioState = {
   trades: INITIAL_TRADES,
   importHistory: INITIAL_IMPORT_HISTORY,
   usdJpyRate: DEFAULT_USD_JPY_RATE,
+  dataMode: "sample",
 };
 
 let cachedClientState: PortfolioState | null = null;
@@ -50,18 +52,31 @@ function readClientState(): PortfolioState {
       return cachedClientState;
     }
     const parsed = JSON.parse(raw) as Partial<PortfolioState>;
+    const holdings = Array.isArray(parsed.holdings)
+      ? parsed.holdings
+      : INITIAL_HOLDINGS;
+    const trades = Array.isArray(parsed.trades) ? parsed.trades : INITIAL_TRADES;
+    const importHistory = Array.isArray(parsed.importHistory)
+      ? parsed.importHistory
+      : INITIAL_IMPORT_HISTORY;
+    const dataMode: DataMode =
+      parsed.dataMode === "sample" ||
+      parsed.dataMode === "real" ||
+      parsed.dataMode === "empty"
+        ? parsed.dataMode
+        : holdings.length === 0 && trades.length === 0
+          ? "empty"
+          : "real";
+
     cachedClientState = {
-      holdings: Array.isArray(parsed.holdings)
-        ? parsed.holdings
-        : INITIAL_HOLDINGS,
-      trades: Array.isArray(parsed.trades) ? parsed.trades : INITIAL_TRADES,
-      importHistory: Array.isArray(parsed.importHistory)
-        ? parsed.importHistory
-        : INITIAL_IMPORT_HISTORY,
+      holdings,
+      trades,
+      importHistory,
       usdJpyRate:
         typeof parsed.usdJpyRate === "number" && parsed.usdJpyRate > 0
           ? parsed.usdJpyRate
           : DEFAULT_USD_JPY_RATE,
+      dataMode,
     };
     return cachedClientState;
   } catch {
@@ -76,7 +91,7 @@ function writeClientState(nextState: PortfolioState) {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch {
-      // Ignore storage quota errors in POC mode
+      // Ignore storage quota errors in browser-local mode
     }
   }
   emitChange();
@@ -113,6 +128,7 @@ interface PortfolioContextValue extends PortfolioState {
     mode: "merge" | "replace",
     historyItem: ImportHistoryItem,
   ) => void;
+  clearAllData: () => void;
   resetDemoData: () => void;
 }
 
@@ -128,19 +144,25 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const setUsdJpyRate = useCallback((rate: number) => {
     if (!Number.isFinite(rate) || rate <= 0) return;
     const current = readClientState();
-    writeClientState({ ...current, usdJpyRate: rate });
+    writeClientState({ ...current, usdJpyRate: Number(rate.toFixed(2)) });
   }, []);
 
   const importTrades = useCallback(
     (newTrades: Trade[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
-      const mergedTrades = [...newTrades, ...current.trades].sort((a, b) =>
+      const baseTrades = current.dataMode === "sample" ? current.trades : current.trades;
+      const mergedTrades = [...newTrades, ...baseTrades].sort((a, b) =>
         b.tradeDate.localeCompare(a.tradeDate),
       );
+      const nextHistory =
+        current.dataMode === "sample"
+          ? [historyItem]
+          : [historyItem, ...current.importHistory];
       writeClientState({
         ...current,
         trades: mergedTrades,
-        importHistory: [historyItem, ...current.importHistory],
+        importHistory: nextHistory,
+        dataMode: "real",
       });
     },
     [],
@@ -171,14 +193,31 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         nextHoldings = Array.from(byKey.values());
       }
 
+      const nextHistory =
+        current.dataMode === "sample"
+          ? [historyItem]
+          : [historyItem, ...current.importHistory];
+
       writeClientState({
         ...current,
         holdings: nextHoldings,
-        importHistory: [historyItem, ...current.importHistory],
+        importHistory: nextHistory,
+        dataMode: "real",
       });
     },
     [],
   );
+
+  const clearAllData = useCallback(() => {
+    const current = readClientState();
+    writeClientState({
+      holdings: [],
+      trades: [],
+      importHistory: [],
+      usdJpyRate: current.usdJpyRate,
+      dataMode: "empty",
+    });
+  }, []);
 
   const resetDemoData = useCallback(() => {
     writeClientState(DEFAULT_STATE);
@@ -190,9 +229,17 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       importTrades,
       importHoldings,
+      clearAllData,
       resetDemoData,
     }),
-    [state, setUsdJpyRate, importTrades, importHoldings, resetDemoData],
+    [
+      state,
+      setUsdJpyRate,
+      importTrades,
+      importHoldings,
+      clearAllData,
+      resetDemoData,
+    ],
   );
 
   return (
