@@ -215,6 +215,10 @@ export function StockPriceChart({
 }: StockPriceChartProps) {
   const gradientId = useId();
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgRectRef = useRef<{ left: number; width: number } | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingClientXRef = useRef<number | null>(null);
   const [range, setRange] = useState<PriceHistoryRange>("1y");
   const [chartStyle, setChartStyle] = useState<ChartStyle>("line");
   const [showAvgCost, setShowAvgCost] = useState(true);
@@ -230,7 +234,6 @@ export function StockPriceChart({
   } | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
-  const [touchInspecting, setTouchInspecting] = useState(false);
 
   const earliestTradeDate = useMemo(() => {
     let min = "";
@@ -618,16 +621,32 @@ export function StockPriceChart({
       .map((pt) => pt.trade);
   }, [activePoint, computed]);
 
-  const inspectClientX = (clientX: number) => {
-    if (!computed || computed.plottedPoints.length === 0 || !svgRef.current) {
-      return;
-    }
+  // Clean up any pending rAF on unmount
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
+  const refreshSvgRect = () => {
+    if (!svgRef.current) return null;
     const rect = svgRef.current.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0) return null;
+    const cached = { left: rect.left, width: rect.width };
+    svgRectRef.current = cached;
+    return cached;
+  };
+
+  const computeNearestIndex = (clientX: number): number | null => {
+    if (!computed || computed.plottedPoints.length === 0) return null;
+    const rect = svgRectRef.current ?? refreshSvgRect();
+    if (!rect || rect.width <= 0) return null;
     const relX = ((clientX - rect.left) / rect.width) * width;
     if (relX < padLeft - 8 || relX > width - padRight + 8) {
-      setHoverIndex(null);
-      return;
+      return null;
     }
     let nearestIdx = 0;
     let bestDist = Infinity;
@@ -638,26 +657,302 @@ export function StockPriceChart({
         nearestIdx = i;
       }
     }
-    setHoverIndex(nearestIdx);
+    return nearestIdx;
+  };
+
+  const scheduleInspect = (clientX: number) => {
+    pendingClientXRef.current = clientX;
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      const x = pendingClientXRef.current;
+      if (x === null) return;
+      const idx = computeNearestIndex(x);
+      setHoverIndex((prev) => (prev === idx ? prev : idx));
+    });
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.pointerType === "touch") {
-      setTouchInspecting(true);
+    // Capture pointer so horizontal dragging stays locked to the chart without
+    // triggering browser native drag, text selection, or scroll/swipe handoff.
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unsupported for synthetic events
     }
-    inspectClientX(e.clientX);
+    refreshSvgRect();
+    const idx = computeNearestIndex(e.clientX);
+    setHoverIndex((prev) => (prev === idx ? prev : idx));
+  };
+
+  const handleSvgPointerEnter = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType !== "touch") {
+      refreshSvgRect();
+    }
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.pointerType === "touch" && !touchInspecting) return;
-    inspectClientX(e.clientX);
+    if (
+      e.pointerType === "touch" &&
+      activePointerIdRef.current !== e.pointerId
+    ) {
+      return;
+    }
+    scheduleInspect(e.clientX);
   };
 
   const handleSvgPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.pointerType === "touch") {
-      setTouchInspecting(false);
+    if (activePointerIdRef.current === e.pointerId) {
+      activePointerIdRef.current = null;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
     }
+    svgRectRef.current = null;
   };
+
+  const lineColor = "#16324f";
+  const avgCostY =
+    computed && showAvgCost && typeof avgCost === "number" && avgCost > 0
+      ? computed.yOfPrice(avgCost)
+      : null;
+
+  // Memoize static SVG layers so dragging the crosshair at 60-120fps only
+  // updates the lightweight crosshair overlay instead of re-diffing every bar/path.
+  const staticChartLayers = useMemo(() => {
+    if (!computed) return null;
+    return (
+      <>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={lineColor} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={lineColor} stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
+        {/* Solid opaque canvas backdrop inside SVG to prevent transparent frame flashes */}
+        <rect x={0} y={0} width={width} height={height} fill="#ffffff" />
+
+        {/* Horizontal Y Grid Lines */}
+        {computed.yTicks.map((tick, idx) => (
+          <g key={idx}>
+            <line
+              x1={padLeft}
+              y1={tick.y}
+              x2={width - padRight}
+              y2={tick.y}
+              stroke="#e4e7ec"
+              strokeDasharray={idx === 0 ? undefined : "3 3"}
+              strokeWidth={1}
+            />
+            <text
+              x={padLeft - 8}
+              y={tick.y + 4}
+              textAnchor="end"
+              fontSize={10.5}
+              fill="#596375"
+              className="tabular-nums"
+            >
+              {formatAxisPrice(tick.value, currency)}
+            </text>
+          </g>
+        ))}
+
+        {/* Volume Sub-chart */}
+        {effectiveShowVolume && computed.maxVolume > 0 && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={volumeTop}
+              x2={width - padRight}
+              y2={volumeTop}
+              stroke="#e4e7ec"
+              strokeWidth={0.8}
+            />
+            <text
+              x={padLeft - 8}
+              y={volumeTop + 10}
+              textAnchor="end"
+              fontSize={9.5}
+              fill="#596375"
+            >
+              出来高
+            </text>
+            {computed.plottedPoints.map((p, idx) => {
+              if (typeof p.volume !== "number" || p.volume <= 0) return null;
+              const barH = Math.max(
+                1,
+                (p.volume / computed.maxVolume) * volumeBandH,
+              );
+              const prevClose =
+                idx > 0 ? computed.plottedPoints[idx - 1].close : p.close;
+              const isUp =
+                typeof p.open === "number"
+                  ? p.close >= p.open
+                  : p.close >= prevClose;
+              return (
+                <rect
+                  key={p.date}
+                  x={p.x - computed.candleWidth / 2}
+                  y={volumeTop + volumeBandH - barH}
+                  width={computed.candleWidth}
+                  height={barH}
+                  rx={0.8}
+                  fill={isUp ? "#047857" : "#be123c"}
+                  fillOpacity={0.28}
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {/* X Axis Labels */}
+        {computed.xTicks.map((tick, idx) => (
+          <text
+            key={idx}
+            x={tick.x}
+            y={height - 8}
+            textAnchor={
+              idx === 0
+                ? "start"
+                : idx === computed.xTicks.length - 1
+                  ? "end"
+                  : "middle"
+            }
+            fontSize={10.5}
+            fill="#596375"
+            className="tabular-nums"
+          >
+            {tick.label}
+          </text>
+        ))}
+
+        {/* Price Series: Line OR Candlestick */}
+        {effectiveChartStyle === "candle" ? (
+          <g>
+            {computed.plottedPoints.map((p) => {
+              const open = p.open ?? p.close;
+              const yOpen = p.yOpen ?? p.y;
+              const yHigh = p.yHigh ?? Math.min(yOpen, p.y);
+              const yLow = p.yLow ?? Math.max(yOpen, p.y);
+              const isUp = p.close >= open;
+              const color = isUp ? "#047857" : "#be123c";
+              const bodyTop = Math.min(yOpen, p.y);
+              const bodyHeight = Math.max(1.4, Math.abs(p.y - yOpen));
+              return (
+                <g key={p.date}>
+                  <line
+                    x1={p.x}
+                    y1={yHigh}
+                    x2={p.x}
+                    y2={yLow}
+                    stroke={color}
+                    strokeWidth={1.1}
+                  />
+                  <rect
+                    x={p.x - computed.candleWidth / 2}
+                    y={bodyTop}
+                    width={computed.candleWidth}
+                    height={bodyHeight}
+                    fill={isUp ? "#ffffff" : color}
+                    stroke={color}
+                    strokeWidth={1.1}
+                    rx={0.6}
+                  />
+                </g>
+              );
+            })}
+          </g>
+        ) : (
+          <>
+            {computed.areaPath && (
+              <path d={computed.areaPath} fill={`url(#${gradientId})`} />
+            )}
+            {computed.linePath && (
+              <path
+                d={computed.linePath}
+                fill="none"
+                stroke={lineColor}
+                strokeWidth={2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            )}
+          </>
+        )}
+
+        {/* Moving Average Lines */}
+        {computed.maSeries.map((ma) => (
+          <path
+            key={ma.period}
+            d={ma.path}
+            fill="none"
+            stroke={ma.color}
+            strokeWidth={1.4}
+            strokeOpacity={0.85}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            pointerEvents="none"
+          />
+        ))}
+
+        {/* Average Cost Reference Line */}
+        {avgCostY !== null && typeof avgCost === "number" && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={avgCostY}
+              x2={width - padRight}
+              y2={avgCostY}
+              stroke="#6366f1"
+              strokeWidth={1.3}
+              strokeDasharray="5 4"
+            />
+            <rect
+              x={width - padRight - 108}
+              y={Math.max(padTop, avgCostY - 17)}
+              width={106}
+              height={15}
+              rx={4}
+              fill="#eef2ff"
+              stroke="#c7d2fe"
+              strokeWidth={0.8}
+            />
+            <text
+              x={width - padRight - 55}
+              y={Math.max(padTop, avgCostY - 17) + 11}
+              textAnchor="middle"
+              fontSize={9.5}
+              fontWeight={600}
+              fill="#4338ca"
+              className="tabular-nums"
+            >
+              取得 {formatAxisPrice(avgCost, currency)}
+            </text>
+          </g>
+        )}
+      </>
+    );
+  }, [
+    computed,
+    gradientId,
+    width,
+    height,
+    currency,
+    effectiveShowVolume,
+    volumeTop,
+    volumeBandH,
+    effectiveChartStyle,
+    avgCostY,
+    avgCost,
+  ]);
 
   if (!computed) {
     return (
@@ -667,13 +962,7 @@ export function StockPriceChart({
     );
   }
 
-  const avgCostY =
-    showAvgCost && typeof avgCost === "number" && avgCost > 0
-      ? computed.yOfPrice(avgCost)
-      : null;
-
   const isPositive = computed.changeRatio >= 0;
-  const lineColor = "#16324f";
   const displayPoint =
     activePoint ?? computed.plottedPoints[computed.plottedPoints.length - 1];
   const displayPrice = displayPoint.close;
@@ -779,20 +1068,20 @@ export function StockPriceChart({
         </div>
       </div>
 
-      {/* Live Inspection Readout Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-subtle/60 px-3 py-2 text-xs">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="tabular-nums font-medium text-ink-muted">
+      {/* Live Inspection Readout Bar (fixed single-line readout row so scrubbing never shifts SVG height) */}
+      <div className="flex flex-col gap-1.5 rounded-lg border border-hairline bg-subtle/60 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-h-5 flex-nowrap items-baseline gap-x-2.5 overflow-hidden whitespace-nowrap">
+          <span className="tabular-nums shrink-0 font-medium text-ink-muted">
             {formatDateJP(displayDate)}
           </span>
-          <span className="tabular-nums text-sm font-bold text-ink">
+          <span className="tabular-nums shrink-0 text-sm font-bold text-ink">
             {formatCurrency(displayPrice, currency)}
           </span>
           {effectiveChartStyle === "candle" &&
             typeof displayPoint.open === "number" &&
             typeof displayPoint.high === "number" &&
             typeof displayPoint.low === "number" && (
-              <span className="tabular-nums hidden text-[11px] text-ink-secondary sm:inline">
+              <span className="tabular-nums hidden shrink-0 text-[11px] text-ink-secondary sm:inline">
                 始 {formatAxisPrice(displayPoint.open, currency)} / 高{" "}
                 {formatAxisPrice(displayPoint.high, currency)} / 安{" "}
                 {formatAxisPrice(displayPoint.low, currency)}
@@ -801,33 +1090,33 @@ export function StockPriceChart({
           {effectiveShowVolume &&
             typeof displayPoint.volume === "number" &&
             displayPoint.volume > 0 && (
-              <span className="tabular-nums text-[11px] text-ink-muted">
+              <span className="tabular-nums shrink-0 text-[11px] text-ink-muted">
                 出来高 {formatVolume(displayPoint.volume)}
               </span>
             )}
           {activePoint ? (
             vsAvgCost !== null && (
               <span
-                className={`tabular-nums text-[11px] font-semibold ${
+                className={`tabular-nums shrink-0 text-[11px] font-semibold ${
                   vsAvgCost >= 0 ? "text-gain" : "text-loss"
                 }`}
               >
-                平均取得単価比 {formatPercent(vsAvgCost)}
+                取得比 {formatPercent(vsAvgCost)}
               </span>
             )
           ) : (
             <span
-              className={`tabular-nums text-[11px] font-semibold ${
+              className={`tabular-nums shrink-0 text-[11px] font-semibold ${
                 isPositive ? "text-gain" : "text-loss"
               }`}
             >
-              期間騰落 {formatPercent(computed.changeRatio)}
+              騰落 {formatPercent(computed.changeRatio)}
             </span>
           )}
         </div>
 
         {/* Overlay toggles */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
           {typeof avgCost === "number" && avgCost > 0 && (
             <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">
               <input
@@ -873,272 +1162,32 @@ export function StockPriceChart({
         </div>
       </div>
 
-      {/* Active Trade Callout (when hovering/tapping a trade marker cluster or nearby date) */}
-      {calloutTrades.length > 0 && (
-        <div className="rounded-lg border border-brand/25 bg-brand-soft/60 px-3 py-2 text-xs">
-          {calloutTrades.length > 1 && (
-            <div className="mb-1 text-[10px] font-semibold text-brand">
-              この付近の売買記録（{calloutTrades.length}件）
-            </div>
-          )}
-          {calloutTrades.map((t) => (
-            <div
-              key={t.id}
-              className="flex flex-wrap items-center justify-between gap-2 py-0.5"
-            >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                    t.side === "BUY"
-                      ? "bg-gain text-white"
-                      : "bg-loss text-white"
-                  }`}
-                >
-                  {SIDE_LABELS[t.side]}
-                </span>
-                <span className="tabular-nums font-semibold text-ink">
-                  {formatDateJP(t.tradeDate)}
-                </span>
-                <span className="tabular-nums font-medium text-ink">
-                  {formatQuantity(t.quantity, t.market)} ×{" "}
-                  {formatCurrency(t.price, t.currency)}
-                </span>
-                <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-secondary">
-                  {ACCOUNT_LABELS[t.accountType]}
-                </span>
-              </div>
-              {t.memo && (
-                <span className="text-[11px] text-ink-secondary">{t.memo}</span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* SVG Price Chart */}
-      <div className="relative overflow-hidden rounded-xl border border-hairline bg-card p-2">
+      {/* SVG Price Chart (isolated opaque layer, zero layout shift above SVG during drag) */}
+      <div className="relative isolate overflow-hidden rounded-xl border border-hairline bg-card p-2 [backface-visibility:hidden] [transform:translateZ(0)]">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
-          className="h-auto w-full touch-pan-y select-none"
+          className="block h-auto w-full touch-none select-none"
           role="img"
           aria-label={`${symbol}の価格推移と売買タイミングチャート`}
+          onDragStart={(e) => e.preventDefault()}
           onPointerDown={handleSvgPointerDown}
+          onPointerEnter={handleSvgPointerEnter}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerEnd}
           onPointerCancel={handleSvgPointerEnd}
           onPointerLeave={(e) => {
-            if (e.pointerType !== "touch") {
+            if (
+              e.pointerType !== "touch" &&
+              activePointerIdRef.current === null
+            ) {
               setHoverIndex(null);
               setHoveredClusterId(null);
+              svgRectRef.current = null;
             }
           }}
         >
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={lineColor} stopOpacity="0.16" />
-              <stop offset="100%" stopColor={lineColor} stopOpacity="0.01" />
-            </linearGradient>
-          </defs>
-
-          {/* Horizontal Y Grid Lines */}
-          {computed.yTicks.map((tick, idx) => (
-            <g key={idx}>
-              <line
-                x1={padLeft}
-                y1={tick.y}
-                x2={width - padRight}
-                y2={tick.y}
-                stroke="#e4e7ec"
-                strokeDasharray={idx === 0 ? undefined : "3 3"}
-                strokeWidth={1}
-              />
-              <text
-                x={padLeft - 8}
-                y={tick.y + 4}
-                textAnchor="end"
-                fontSize={10.5}
-                fill="#596375"
-                className="tabular-nums"
-              >
-                {formatAxisPrice(tick.value, currency)}
-              </text>
-            </g>
-          ))}
-
-          {/* Volume Sub-chart */}
-          {effectiveShowVolume && computed.maxVolume > 0 && (
-            <g>
-              <line
-                x1={padLeft}
-                y1={volumeTop}
-                x2={width - padRight}
-                y2={volumeTop}
-                stroke="#e4e7ec"
-                strokeWidth={0.8}
-              />
-              <text
-                x={padLeft - 8}
-                y={volumeTop + 10}
-                textAnchor="end"
-                fontSize={9.5}
-                fill="#596375"
-              >
-                出来高
-              </text>
-              {computed.plottedPoints.map((p, idx) => {
-                if (typeof p.volume !== "number" || p.volume <= 0) return null;
-                const barH = Math.max(
-                  1,
-                  (p.volume / computed.maxVolume) * volumeBandH,
-                );
-                const prevClose =
-                  idx > 0 ? computed.plottedPoints[idx - 1].close : p.close;
-                const isUp =
-                  typeof p.open === "number"
-                    ? p.close >= p.open
-                    : p.close >= prevClose;
-                return (
-                  <rect
-                    key={p.date}
-                    x={p.x - computed.candleWidth / 2}
-                    y={volumeTop + volumeBandH - barH}
-                    width={computed.candleWidth}
-                    height={barH}
-                    rx={0.8}
-                    fill={isUp ? "#047857" : "#be123c"}
-                    fillOpacity={hoverIndex === idx ? 0.65 : 0.25}
-                  />
-                );
-              })}
-            </g>
-          )}
-
-          {/* X Axis Labels */}
-          {computed.xTicks.map((tick, idx) => (
-            <text
-              key={idx}
-              x={tick.x}
-              y={height - 8}
-              textAnchor={
-                idx === 0
-                  ? "start"
-                  : idx === computed.xTicks.length - 1
-                    ? "end"
-                    : "middle"
-              }
-              fontSize={10.5}
-              fill="#596375"
-              className="tabular-nums"
-            >
-              {tick.label}
-            </text>
-          ))}
-
-          {/* Price Series: Line OR Candlestick */}
-          {effectiveChartStyle === "candle" ? (
-            <g>
-              {computed.plottedPoints.map((p) => {
-                const open = p.open ?? p.close;
-                const yOpen = p.yOpen ?? p.y;
-                const yHigh = p.yHigh ?? Math.min(yOpen, p.y);
-                const yLow = p.yLow ?? Math.max(yOpen, p.y);
-                const isUp = p.close >= open;
-                const color = isUp ? "#047857" : "#be123c";
-                const bodyTop = Math.min(yOpen, p.y);
-                const bodyHeight = Math.max(1.4, Math.abs(p.y - yOpen));
-                return (
-                  <g key={p.date}>
-                    <line
-                      x1={p.x}
-                      y1={yHigh}
-                      x2={p.x}
-                      y2={yLow}
-                      stroke={color}
-                      strokeWidth={1.1}
-                    />
-                    <rect
-                      x={p.x - computed.candleWidth / 2}
-                      y={bodyTop}
-                      width={computed.candleWidth}
-                      height={bodyHeight}
-                      fill={isUp ? "#ffffff" : color}
-                      stroke={color}
-                      strokeWidth={1.1}
-                      rx={0.6}
-                    />
-                  </g>
-                );
-              })}
-            </g>
-          ) : (
-            <>
-              {computed.areaPath && (
-                <path d={computed.areaPath} fill={`url(#${gradientId})`} />
-              )}
-              {computed.linePath && (
-                <path
-                  d={computed.linePath}
-                  fill="none"
-                  stroke={lineColor}
-                  strokeWidth={2}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              )}
-            </>
-          )}
-
-          {/* Moving Average Lines */}
-          {computed.maSeries.map((ma) => (
-            <path
-              key={ma.period}
-              d={ma.path}
-              fill="none"
-              stroke={ma.color}
-              strokeWidth={1.4}
-              strokeOpacity={0.85}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              pointerEvents="none"
-            />
-          ))}
-
-          {/* Average Cost Reference Line */}
-          {avgCostY !== null && typeof avgCost === "number" && (
-            <g>
-              <line
-                x1={padLeft}
-                y1={avgCostY}
-                x2={width - padRight}
-                y2={avgCostY}
-                stroke="#6366f1"
-                strokeWidth={1.3}
-                strokeDasharray="5 4"
-              />
-              <rect
-                x={width - padRight - 108}
-                y={Math.max(padTop, avgCostY - 17)}
-                width={106}
-                height={15}
-                rx={4}
-                fill="#eef2ff"
-                stroke="#c7d2fe"
-                strokeWidth={0.8}
-              />
-              <text
-                x={width - padRight - 55}
-                y={Math.max(padTop, avgCostY - 17) + 11}
-                textAnchor="middle"
-                fontSize={9.5}
-                fontWeight={600}
-                fill="#4338ca"
-                className="tabular-nums"
-              >
-                取得 {formatAxisPrice(avgCost, currency)}
-              </text>
-            </g>
-          )}
+          {staticChartLayers}
 
           {/* Hover / Touch Crosshair */}
           {activePoint && (
@@ -1277,6 +1326,48 @@ export function StockPriceChart({
             })}
         </svg>
       </div>
+
+      {/* Active Trade Callout (placed below SVG so dragging never shifts the chart vertically) */}
+      {calloutTrades.length > 0 && (
+        <div className="rounded-lg border border-brand/25 bg-brand-soft/60 px-3 py-2 text-xs">
+          {calloutTrades.length > 1 && (
+            <div className="mb-1 text-[10px] font-semibold text-brand">
+              この付近の売買記録（{calloutTrades.length}件）
+            </div>
+          )}
+          {calloutTrades.map((t) => (
+            <div
+              key={t.id}
+              className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    t.side === "BUY"
+                      ? "bg-gain text-white"
+                      : "bg-loss text-white"
+                  }`}
+                >
+                  {SIDE_LABELS[t.side]}
+                </span>
+                <span className="tabular-nums font-semibold text-ink">
+                  {formatDateJP(t.tradeDate)}
+                </span>
+                <span className="tabular-nums font-medium text-ink">
+                  {formatQuantity(t.quantity, t.market)} ×{" "}
+                  {formatCurrency(t.price, t.currency)}
+                </span>
+                <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                  {ACCOUNT_LABELS[t.accountType]}
+                </span>
+              </div>
+              {t.memo && (
+                <span className="text-[11px] text-ink-secondary">{t.memo}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Legend & Period Summary */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary">

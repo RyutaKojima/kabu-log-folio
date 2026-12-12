@@ -1041,14 +1041,19 @@ export function HoldingsView() {
       {/* Holding Detail Drawer */}
       {selectedRow && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="holding-detail-title"
           onClick={closeDetail}
         >
+          {/* Separate backdrop sibling so scrolling/SVG repaints inside the modal never invalidate a backdrop-filter ancestor */}
           <div
-            className="max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-2xl sm:rounded-2xl sm:p-6"
+            aria-hidden="true"
+            className="fixed inset-0 bg-ink/40"
+          />
+          <div
+            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
