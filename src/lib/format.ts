@@ -1,4 +1,11 @@
-import type { AccountType, Currency, Holding, Market, TradeSide } from "./types";
+import type {
+  AccountType,
+  Currency,
+  Holding,
+  Market,
+  Trade,
+  TradeSide,
+} from "./types";
 
 export const ACCOUNT_LABELS: Record<AccountType, string> = {
   SPECIFIC: "特定",
@@ -110,20 +117,123 @@ export interface HoldingValuation {
   marketValueJpy: number;
   pnlJpy: number;
   pnlRatio: number;
+  pricePnlJpy: number;
+  fxPnlJpy: number;
+  effectiveAvgFxRate?: number;
+  hasFxBreakdown: boolean;
+}
+
+/**
+ * Derives weighted-average acquisition FX rates (USD -> JPY) from BUY trades.
+ * Keys include both exact holding key (`SYMBOL|ACCOUNT`) and symbol-level fallback (`SYMBOL`).
+ */
+export function deriveAcquisitionFxRates(trades: Trade[]): Map<string, number> {
+  const accum = new Map<string, { weightedFx: number; totalUsd: number }>();
+
+  const add = (key: string, usdAmount: number, fxRate: number) => {
+    const prev = accum.get(key);
+    if (prev) {
+      prev.weightedFx += usdAmount * fxRate;
+      prev.totalUsd += usdAmount;
+    } else {
+      accum.set(key, { weightedFx: usdAmount * fxRate, totalUsd: usdAmount });
+    }
+  };
+
+  for (const t of trades) {
+    if (
+      t.currency !== "USD" ||
+      t.side !== "BUY" ||
+      !t.fxRate ||
+      !Number.isFinite(t.fxRate) ||
+      t.fxRate <= 0
+    ) {
+      continue;
+    }
+    const usdAmount = Math.max(0, t.price * t.quantity);
+    if (usdAmount <= 0) continue;
+    const sym = t.symbol.trim().toUpperCase();
+    add(`${sym}|${t.accountType}`, usdAmount, t.fxRate);
+    add(sym, usdAmount, t.fxRate);
+  }
+
+  const result = new Map<string, number>();
+  for (const [key, v] of accum.entries()) {
+    if (v.totalUsd > 0) {
+      result.set(key, Number((v.weightedFx / v.totalUsd).toFixed(2)));
+    }
+  }
+  return result;
+}
+
+export function getHoldingAcquisitionFxRate(
+  holding: Pick<Holding, "currency" | "symbol" | "accountType" | "avgFxRate">,
+  derivedFxMap?: Map<string, number>,
+): { rate: number; source: "manual" | "trades" } | null {
+  if (holding.currency !== "USD") return null;
+  if (
+    typeof holding.avgFxRate === "number" &&
+    Number.isFinite(holding.avgFxRate) &&
+    holding.avgFxRate > 0
+  ) {
+    return { rate: holding.avgFxRate, source: "manual" };
+  }
+  if (!derivedFxMap) return null;
+  const sym = holding.symbol.trim().toUpperCase();
+  const exact = derivedFxMap.get(`${sym}|${holding.accountType}`);
+  if (exact && exact > 0) return { rate: exact, source: "trades" };
+  const fallback = derivedFxMap.get(sym);
+  if (fallback && fallback > 0) return { rate: fallback, source: "trades" };
+  return null;
 }
 
 export function evaluateHolding(
   holding: Holding,
   usdJpyRate: number,
+  derivedAvgFxRate?: number,
 ): HoldingValuation {
-  const fx = holding.currency === "USD" ? usdJpyRate : 1;
   const unitDivisor =
     holding.priceUnit ?? (holding.market === "FUND" ? 10000 : 1);
   const costNative = (holding.avgCost * holding.quantity) / unitDivisor;
   const marketValueNative =
     (holding.currentPrice * holding.quantity) / unitDivisor;
-  const costJpy = costNative * fx;
-  const marketValueJpy = marketValueNative * fx;
+
+  if (holding.currency === "USD") {
+    const acqFx =
+      typeof holding.avgFxRate === "number" &&
+      Number.isFinite(holding.avgFxRate) &&
+      holding.avgFxRate > 0
+        ? holding.avgFxRate
+        : typeof derivedAvgFxRate === "number" &&
+            Number.isFinite(derivedAvgFxRate) &&
+            derivedAvgFxRate > 0
+          ? derivedAvgFxRate
+          : undefined;
+
+    const effectiveCostFx = acqFx ?? usdJpyRate;
+    const costJpy = costNative * effectiveCostFx;
+    const marketValueJpy = marketValueNative * usdJpyRate;
+    const pnlJpy = marketValueJpy - costJpy;
+    const pnlRatio = costJpy > 0 ? pnlJpy / costJpy : 0;
+    const pricePnlJpy = (marketValueNative - costNative) * usdJpyRate;
+    const fxPnlJpy = acqFx ? costNative * (usdJpyRate - acqFx) : 0;
+
+    return {
+      costNative,
+      marketValueNative,
+      costJpy,
+      marketValueJpy,
+      pnlJpy,
+      pnlRatio,
+      pricePnlJpy,
+      fxPnlJpy,
+      effectiveAvgFxRate: acqFx,
+      hasFxBreakdown: Boolean(acqFx),
+    };
+  }
+
+  const costJpy = costNative;
+  const marketValueJpy = marketValueNative;
   const pnlJpy = marketValueJpy - costJpy;
   const pnlRatio = costJpy > 0 ? pnlJpy / costJpy : 0;
 
@@ -134,6 +244,9 @@ export function evaluateHolding(
     marketValueJpy,
     pnlJpy,
     pnlRatio,
+    pricePnlJpy: pnlJpy,
+    fxPnlJpy: 0,
+    hasFxBreakdown: false,
   };
 }
 

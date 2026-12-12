@@ -239,9 +239,38 @@ export function buildAnchoredPriceSeries(params: {
           ? 0
           : (rawWalk[i] - frac * endWalk) * linear;
       const value = Math.max(0.01, linear + bridgeOffset);
+      const close = Number(value.toFixed(decimals));
+      const prevClose = points.length > 0 ? points[points.length - 1].close : close;
+      const openVal =
+        market === "FUND"
+          ? close
+          : Number(
+              Math.max(
+                0.01,
+                prevClose * (1 + (rand() - 0.5) * volatility * 0.4),
+              ).toFixed(decimals),
+            );
+      const bodyHigh = Math.max(openVal, close);
+      const bodyLow = Math.min(openVal, close);
+      const wickUp = market === "FUND" ? 0 : bodyHigh * rand() * volatility * 0.65;
+      const wickDown = market === "FUND" ? 0 : bodyLow * rand() * volatility * 0.65;
+      const high = Number((bodyHigh + wickUp).toFixed(decimals));
+      const low = Number(Math.max(0.01, bodyLow - wickDown).toFixed(decimals));
+      const baseVol = market === "US" ? 18000000 : 4500000;
+      const moveBoost =
+        prevClose > 0 ? 1 + Math.min(2.5, Math.abs(close - prevClose) / prevClose * 28) : 1;
+      const volume =
+        market === "FUND"
+          ? undefined
+          : Math.round(baseVol * (0.55 + rand() * 0.9) * moveBoost);
+
       points.push({
         date,
-        close: Number(value.toFixed(decimals)),
+        close,
+        open: market === "FUND" ? undefined : openVal,
+        high: market === "FUND" ? undefined : high,
+        low: market === "FUND" ? undefined : low,
+        volume,
       });
     });
   }

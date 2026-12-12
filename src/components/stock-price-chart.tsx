@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ACCOUNT_LABELS,
   SIDE_LABELS,
@@ -16,6 +16,7 @@ import type {
   Market,
   PriceHistoryRange,
   PriceHistoryResponse,
+  PricePoint,
   Trade,
 } from "@/lib/types";
 
@@ -26,6 +27,8 @@ const RANGE_OPTIONS: { value: PriceHistoryRange; label: string }[] = [
   { value: "3y", label: "3Y" },
   { value: "all", label: "全期間" },
 ];
+
+type ChartStyle = "line" | "candle";
 
 // Simple in-memory cache so toggling symbols or ranges feels instant
 const liveHistoryCache = new Map<string, PriceHistoryResponse>();
@@ -47,12 +50,139 @@ function formatAxisPrice(price: number, currency: Currency): string {
   return `¥${price.toLocaleString("ja-JP", { maximumFractionDigits: 1 })}`;
 }
 
+function formatVolume(vol: number): string {
+  if (vol >= 100_000_000) return `${(vol / 100_000_000).toFixed(2)}億`;
+  if (vol >= 10_000) return `${(vol / 10_000).toFixed(1)}万`;
+  return vol.toLocaleString("ja-JP");
+}
+
 function formatShortDate(isoDate: string, includeYear: boolean): string {
   const parts = isoDate.slice(0, 10).split("-");
   if (parts.length !== 3) return isoDate;
   return includeYear
     ? `${parts[0].slice(2)}/${Number(parts[1])}`
     : `${Number(parts[1])}/${Number(parts[2])}`;
+}
+
+interface MaSeries {
+  period: number;
+  label: string;
+  color: string;
+  path: string;
+  latestValue: number | null;
+}
+
+function buildSmaPath(
+  plottedPoints: Array<{ close: number; x: number }>,
+  period: number,
+  yOfPrice: (price: number) => number,
+): { path: string; latestValue: number | null } {
+  if (plottedPoints.length < period || period < 2) {
+    return { path: "", latestValue: null };
+  }
+  let rollingSum = 0;
+  const cmds: string[] = [];
+  let latestValue: number | null = null;
+  for (let i = 0; i < plottedPoints.length; i += 1) {
+    rollingSum += plottedPoints[i].close;
+    if (i >= period) {
+      rollingSum -= plottedPoints[i - period].close;
+    }
+    if (i >= period - 1) {
+      const avg = rollingSum / period;
+      latestValue = avg;
+      cmds.push(
+        `${cmds.length === 0 ? "M" : "L"} ${plottedPoints[i].x.toFixed(1)} ${yOfPrice(avg).toFixed(1)}`,
+      );
+    }
+  }
+  return { path: cmds.join(" "), latestValue };
+}
+
+interface PlottedTrade {
+  trade: Trade;
+  ts: number;
+  x: number;
+  y: number;
+}
+
+interface TradeCluster {
+  id: string;
+  x: number;
+  y: number;
+  trades: Trade[];
+  buyCount: number;
+  sellCount: number;
+  kind: "BUY" | "SELL" | "MIXED";
+}
+
+function clusterPlottedTrades(plotted: PlottedTrade[]): TradeCluster[] {
+  const clusters: Array<{
+    items: PlottedTrade[];
+    xSum: number;
+    ySum: number;
+  }> = [];
+
+  for (const pt of plotted) {
+    let matched: (typeof clusters)[number] | null = null;
+    for (const c of clusters) {
+      const cx = c.xSum / c.items.length;
+      const cy = c.ySum / c.items.length;
+      const dx = Math.abs(cx - pt.x);
+      const dy = Math.abs(cy - pt.y);
+      if (dx <= 14 && dy <= 14) {
+        matched = c;
+        break;
+      }
+    }
+    if (matched) {
+      matched.items.push(pt);
+      matched.xSum += pt.x;
+      matched.ySum += pt.y;
+    } else {
+      clusters.push({ items: [pt], xSum: pt.x, ySum: pt.y });
+    }
+  }
+
+  return clusters.map((c) => {
+    const trades = c.items.map((item) => item.trade);
+    const buyCount = trades.filter((t) => t.side === "BUY").length;
+    const sellCount = trades.filter((t) => t.side === "SELL").length;
+    const kind: TradeCluster["kind"] =
+      buyCount > 0 && sellCount > 0
+        ? "MIXED"
+        : buyCount > 0
+          ? "BUY"
+          : "SELL";
+    return {
+      id: trades.map((t) => t.id).join("|"),
+      x: c.xSum / c.items.length,
+      y: c.ySum / c.items.length,
+      trades,
+      buyCount,
+      sellCount,
+      kind,
+    };
+  });
+}
+
+function hasOhlcData(points: PricePoint[]): boolean {
+  let count = 0;
+  for (const p of points) {
+    if (
+      typeof p.open === "number" &&
+      typeof p.high === "number" &&
+      typeof p.low === "number"
+    ) {
+      count += 1;
+      if (count >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function hasVolumeData(points: PricePoint[]): boolean {
+  return points.some((p) => typeof p.volume === "number" && p.volume > 0);
 }
 
 export interface StockPriceChartProps {
@@ -84,9 +214,13 @@ export function StockPriceChart({
   onSelectTrade,
 }: StockPriceChartProps) {
   const gradientId = useId();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [range, setRange] = useState<PriceHistoryRange>("1y");
+  const [chartStyle, setChartStyle] = useState<ChartStyle>("line");
   const [showAvgCost, setShowAvgCost] = useState(true);
   const [showTrades, setShowTrades] = useState(true);
+  const [showMa, setShowMa] = useState(false);
+  const [showVolume, setShowVolume] = useState(false);
   const [preferLiveInSample, setPreferLiveInSample] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
   const [fetchResult, setFetchResult] = useState<{
@@ -95,12 +229,24 @@ export function StockPriceChart({
     error: string | null;
   } | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [hoveredTradeId, setHoveredTradeId] = useState<string | null>(null);
+  const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
+  const [touchInspecting, setTouchInspecting] = useState(false);
+
+  const earliestTradeDate = useMemo(() => {
+    let min = "";
+    for (const t of trades) {
+      if (t.tradeDate && (!min || t.tradeDate < min)) {
+        min = t.tradeDate.slice(0, 10);
+      }
+    }
+    return min;
+  }, [trades]);
 
   const canFetchLive = market !== "FUND" && Boolean(symbol.trim());
   const shouldFetchLive =
     canFetchLive && (dataMode === "real" || preferLiveInSample);
-  const cacheKey = `${symbol.toUpperCase()}|${market}|${range}`;
+  const earliestKey = range === "all" ? earliestTradeDate : "";
+  const cacheKey = `${symbol.toUpperCase()}|${market}|${range}|${earliestKey}`;
   const requestKey = `${cacheKey}|${retryToken}`;
   const cachedLive =
     shouldFetchLive && retryToken === 0
@@ -111,13 +257,18 @@ export function StockPriceChart({
     if (!shouldFetchLive || cachedLive) return;
 
     const controller = new AbortController();
+    const params = new URLSearchParams({
+      symbol,
+      market,
+      range,
+    });
+    if (range === "all" && earliestTradeDate) {
+      params.set("earliest", earliestTradeDate);
+    }
 
-    fetch(
-      `/api/price-history?symbol=${encodeURIComponent(
-        symbol,
-      )}&market=${encodeURIComponent(market)}&range=${encodeURIComponent(range)}`,
-      { signal: controller.signal },
-    )
+    fetch(`/api/price-history?${params.toString()}`, {
+      signal: controller.signal,
+    })
       .then(async (res) => {
         const body = (await res.json()) as PriceHistoryResponse & {
           error?: string;
@@ -145,13 +296,24 @@ export function StockPriceChart({
       });
 
     return () => controller.abort();
-  }, [shouldFetchLive, cachedLive, symbol, market, range, cacheKey, requestKey]);
+  }, [
+    shouldFetchLive,
+    cachedLive,
+    symbol,
+    market,
+    range,
+    earliestTradeDate,
+    cacheKey,
+    requestKey,
+  ]);
 
   const matchingResult =
     shouldFetchLive && fetchResult?.requestKey === requestKey
       ? fetchResult
       : null;
-  const liveData = shouldFetchLive ? (cachedLive ?? matchingResult?.data ?? null) : null;
+  const liveData = shouldFetchLive
+    ? (cachedLive ?? matchingResult?.data ?? null)
+    : null;
   const liveError = shouldFetchLive ? (matchingResult?.error ?? null) : null;
   const liveLoading = shouldFetchLive && !cachedLive && !matchingResult;
 
@@ -191,16 +353,24 @@ export function StockPriceChart({
 
   const series = liveData ?? fallbackSeries;
   const points = series.points;
+  const supportsOhlc = useMemo(() => hasOhlcData(points), [points]);
+  const supportsVolume = useMemo(() => hasVolumeData(points), [points]);
+  const effectiveChartStyle: ChartStyle =
+    chartStyle === "candle" && supportsOhlc ? "candle" : "line";
+  const effectiveShowVolume = showVolume && supportsVolume;
 
   // Chart geometry (viewBox coordinates)
   const width = 680;
-  const height = compact ? 225 : 300;
+  const height = compact ? 235 : effectiveShowVolume ? 336 : 304;
   const padLeft = 62;
   const padRight = 18;
   const padTop = 22;
   const padBottom = 30;
+  const volumeGap = effectiveShowVolume ? 14 : 0;
+  const volumeBandH = effectiveShowVolume ? (compact ? 42 : 56) : 0;
   const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
+  const plotH = height - padTop - padBottom - volumeGap - volumeBandH;
+  const volumeTop = padTop + plotH + volumeGap;
 
   const computed = useMemo(() => {
     if (points.length === 0) return null;
@@ -221,9 +391,21 @@ export function StockPriceChart({
 
     let minPrice = Infinity;
     let maxPrice = -Infinity;
+    let maxVolume = 0;
     for (const p of points) {
-      if (p.close < minPrice) minPrice = p.close;
-      if (p.close > maxPrice) maxPrice = p.close;
+      const lo =
+        effectiveChartStyle === "candle" && typeof p.low === "number"
+          ? Math.min(p.low, p.close)
+          : p.close;
+      const hi =
+        effectiveChartStyle === "candle" && typeof p.high === "number"
+          ? Math.max(p.high, p.close)
+          : p.close;
+      if (lo < minPrice) minPrice = lo;
+      if (hi > maxPrice) maxPrice = hi;
+      if (typeof p.volume === "number" && p.volume > maxVolume) {
+        maxVolume = p.volume;
+      }
     }
     if (showAvgCost && typeof avgCost === "number" && avgCost > 0) {
       minPrice = Math.min(minPrice, avgCost);
@@ -255,10 +437,16 @@ export function StockPriceChart({
       ts: timestamps[idx],
       x: xOfTs(timestamps[idx]),
       y: yOfPrice(p.close),
+      yOpen: typeof p.open === "number" ? yOfPrice(p.open) : undefined,
+      yHigh: typeof p.high === "number" ? yOfPrice(p.high) : undefined,
+      yLow: typeof p.low === "number" ? yOfPrice(p.low) : undefined,
     }));
 
     const linePath = plottedPoints
-      .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+      .map(
+        (p, idx) =>
+          `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`,
+      )
       .join(" ");
 
     const areaPath =
@@ -269,6 +457,47 @@ export function StockPriceChart({
             padTop + plotH
           ).toFixed(1)} Z`
         : "";
+
+    // Adaptive moving average windows based on average bar interval
+    const avgGapDays =
+      plottedPoints.length > 1
+        ? tsSpan / 86400000 / (plottedPoints.length - 1)
+        : 1;
+    const maConfigs: Array<{ period: number; label: string; color: string }> =
+      avgGapDays > 18
+        ? [
+            { period: 12, label: "12ヶ月MA", color: "#d97706" },
+            { period: 24, label: "24ヶ月MA", color: "#7c3aed" },
+          ]
+        : avgGapDays > 4.5
+          ? [
+              { period: 13, label: "13週MA", color: "#d97706" },
+              { period: 26, label: "26週MA", color: "#7c3aed" },
+            ]
+          : [
+              { period: 25, label: "25日MA", color: "#d97706" },
+              { period: 75, label: "75日MA", color: "#7c3aed" },
+              { period: 200, label: "200日MA", color: "#0284c7" },
+            ];
+
+    const maSeries: MaSeries[] = showMa
+      ? maConfigs
+          .map((cfg) => {
+            const res = buildSmaPath(plottedPoints, cfg.period, yOfPrice);
+            return {
+              ...cfg,
+              path: res.path,
+              latestValue: res.latestValue,
+            };
+          })
+          .filter((m) => m.path.length > 0)
+      : [];
+
+    // Candle width scales cleanly with density
+    const candleWidth = Math.max(
+      2.2,
+      Math.min(8.5, (plotW / Math.max(plottedPoints.length, 1)) * 0.62),
+    );
 
     // Y grid ticks (4 levels)
     const yTicks = [0, 0.33, 0.66, 1].map((frac) => {
@@ -293,7 +522,7 @@ export function StockPriceChart({
       };
     });
 
-    const plottedTrades = visibleTrades.map((trade) => {
+    const plottedTrades: PlottedTrade[] = visibleTrades.map((trade) => {
       const ts = toTimestamp(trade.tradeDate);
       return {
         trade,
@@ -303,11 +532,18 @@ export function StockPriceChart({
       };
     });
 
+    const tradeClusters = clusterPlottedTrades(plottedTrades);
+
     const firstPrice = points[0].close;
     const lastPrice = points[points.length - 1].close;
-    const periodHigh = Math.max(...points.map((p) => p.close));
-    const periodLow = Math.min(...points.map((p) => p.close));
-    const changeRatio = firstPrice > 0 ? (lastPrice - firstPrice) / firstPrice : 0;
+    const periodHigh = Math.max(
+      ...points.map((p) => (typeof p.high === "number" ? p.high : p.close)),
+    );
+    const periodLow = Math.min(
+      ...points.map((p) => (typeof p.low === "number" ? p.low : p.close)),
+    );
+    const changeRatio =
+      firstPrice > 0 ? (lastPrice - firstPrice) / firstPrice : 0;
     const buyCount = visibleTrades.filter((t) => t.side === "BUY").length;
     const sellCount = visibleTrades.filter((t) => t.side === "SELL").length;
 
@@ -317,13 +553,17 @@ export function StockPriceChart({
       tsSpan,
       yMin,
       yMax,
+      maxVolume,
       yOfPrice,
       plottedPoints,
       linePath,
       areaPath,
+      maSeries,
+      candleWidth,
       yTicks,
       xTicks,
       plottedTrades,
+      tradeClusters,
       hiddenTradesCount,
       firstPrice,
       lastPrice,
@@ -333,13 +573,37 @@ export function StockPriceChart({
       buyCount,
       sellCount,
     };
-  }, [points, trades, showAvgCost, avgCost, showTrades, plotW, plotH, compact]);
+  }, [
+    points,
+    trades,
+    effectiveChartStyle,
+    showAvgCost,
+    avgCost,
+    showTrades,
+    showMa,
+    plotW,
+    plotH,
+    compact,
+  ]);
 
-  const activeTrade = useMemo(() => {
-    const targetId = hoveredTradeId ?? highlightedTradeId;
-    if (!targetId) return null;
-    return trades.find((t) => t.id === targetId) ?? null;
-  }, [hoveredTradeId, highlightedTradeId, trades]);
+  const activeClusterTrades = useMemo<Trade[]>(() => {
+    if (!computed) return [];
+    if (hoveredClusterId) {
+      const found = computed.tradeClusters.find(
+        (c) => c.id === hoveredClusterId,
+      );
+      if (found) return found.trades;
+    }
+    if (highlightedTradeId) {
+      const found = computed.tradeClusters.find((c) =>
+        c.trades.some((t) => t.id === highlightedTradeId),
+      );
+      if (found) return found.trades;
+      const direct = trades.find((t) => t.id === highlightedTradeId);
+      if (direct) return [direct];
+    }
+    return [];
+  }, [computed, hoveredClusterId, highlightedTradeId, trades]);
 
   const activePoint =
     computed && hoverIndex !== null
@@ -354,10 +618,13 @@ export function StockPriceChart({
       .map((pt) => pt.trade);
   }, [activePoint, computed]);
 
-  const handleSvgPointerMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!computed || computed.plottedPoints.length === 0) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * width;
+  const inspectClientX = (clientX: number) => {
+    if (!computed || computed.plottedPoints.length === 0 || !svgRef.current) {
+      return;
+    }
+    const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const relX = ((clientX - rect.left) / rect.width) * width;
     if (relX < padLeft - 8 || relX > width - padRight + 8) {
       setHoverIndex(null);
       return;
@@ -372,6 +639,24 @@ export function StockPriceChart({
       }
     }
     setHoverIndex(nearestIdx);
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === "touch") {
+      setTouchInspecting(true);
+    }
+    inspectClientX(e.clientX);
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === "touch" && !touchInspecting) return;
+    inspectClientX(e.clientX);
+  };
+
+  const handleSvgPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === "touch") {
+      setTouchInspecting(false);
+    }
   };
 
   if (!computed) {
@@ -389,37 +674,73 @@ export function StockPriceChart({
 
   const isPositive = computed.changeRatio >= 0;
   const lineColor = "#16324f";
-  const displayPrice = activePoint ? activePoint.close : computed.lastPrice;
-  const displayDate = activePoint
-    ? activePoint.date
-    : computed.plottedPoints[computed.plottedPoints.length - 1].date;
+  const displayPoint =
+    activePoint ?? computed.plottedPoints[computed.plottedPoints.length - 1];
+  const displayPrice = displayPoint.close;
+  const displayDate = displayPoint.date;
   const vsAvgCost =
     typeof avgCost === "number" && avgCost > 0
       ? (displayPrice - avgCost) / avgCost
       : null;
+  const calloutTrades =
+    activeClusterTrades.length > 0 ? activeClusterTrades : tradesNearActivePoint;
 
   return (
     <div className="space-y-3">
-      {/* Top Toolbar: Range & Source */}
+      {/* Top Toolbar: Range, Chart Style & Source */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
-          {RANGE_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => {
-                setRange(opt.value);
-                setHoverIndex(null);
-              }}
-              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                range === opt.value
-                  ? "bg-card text-brand shadow-2xs"
-                  : "text-ink-secondary hover:text-ink"
-              }`}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
+            {RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  setRange(opt.value);
+                  setHoverIndex(null);
+                  setHoveredClusterId(null);
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                  range === opt.value
+                    ? "bg-card text-brand shadow-2xs"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {supportsOhlc && (
+            <div
+              role="group"
+              aria-label="チャート表示形式"
+              className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-[11px]"
             >
-              {opt.label}
-            </button>
-          ))}
+              <button
+                type="button"
+                onClick={() => setChartStyle("line")}
+                className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                  effectiveChartStyle === "line"
+                    ? "bg-card text-ink shadow-2xs"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                折れ線
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartStyle("candle")}
+                className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                  effectiveChartStyle === "candle"
+                    ? "bg-card text-ink shadow-2xs"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                ローソク足
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -467,6 +788,23 @@ export function StockPriceChart({
           <span className="tabular-nums text-sm font-bold text-ink">
             {formatCurrency(displayPrice, currency)}
           </span>
+          {effectiveChartStyle === "candle" &&
+            typeof displayPoint.open === "number" &&
+            typeof displayPoint.high === "number" &&
+            typeof displayPoint.low === "number" && (
+              <span className="tabular-nums hidden text-[11px] text-ink-secondary sm:inline">
+                始 {formatAxisPrice(displayPoint.open, currency)} / 高{" "}
+                {formatAxisPrice(displayPoint.high, currency)} / 安{" "}
+                {formatAxisPrice(displayPoint.low, currency)}
+              </span>
+            )}
+          {effectiveShowVolume &&
+            typeof displayPoint.volume === "number" &&
+            displayPoint.volume > 0 && (
+              <span className="tabular-nums text-[11px] text-ink-muted">
+                出来高 {formatVolume(displayPoint.volume)}
+              </span>
+            )}
           {activePoint ? (
             vsAvgCost !== null && (
               <span
@@ -489,7 +827,7 @@ export function StockPriceChart({
         </div>
 
         {/* Overlay toggles */}
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
           {typeof avgCost === "number" && avgCost > 0 && (
             <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">
               <input
@@ -510,13 +848,40 @@ export function StockPriceChart({
             />
             <span>売買マーカー</span>
           </label>
+          {points.length >= 13 && (
+            <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">
+              <input
+                type="checkbox"
+                checked={showMa}
+                onChange={(e) => setShowMa(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-brand"
+              />
+              <span>移動平均</span>
+            </label>
+          )}
+          {supportsVolume && (
+            <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">
+              <input
+                type="checkbox"
+                checked={showVolume}
+                onChange={(e) => setShowVolume(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-brand"
+              />
+              <span>出来高</span>
+            </label>
+          )}
         </div>
       </div>
 
-      {/* Active Trade Callout (when hovering a trade marker or nearby date) */}
-      {(activeTrade || tradesNearActivePoint.length > 0) && (
+      {/* Active Trade Callout (when hovering/tapping a trade marker cluster or nearby date) */}
+      {calloutTrades.length > 0 && (
         <div className="rounded-lg border border-brand/25 bg-brand-soft/60 px-3 py-2 text-xs">
-          {(activeTrade ? [activeTrade] : tradesNearActivePoint).map((t) => (
+          {calloutTrades.length > 1 && (
+            <div className="mb-1 text-[10px] font-semibold text-brand">
+              この付近の売買記録（{calloutTrades.length}件）
+            </div>
+          )}
+          {calloutTrades.map((t) => (
             <div
               key={t.id}
               className="flex flex-wrap items-center justify-between gap-2 py-0.5"
@@ -553,14 +918,20 @@ export function StockPriceChart({
       {/* SVG Price Chart */}
       <div className="relative overflow-hidden rounded-xl border border-hairline bg-card p-2">
         <svg
+          ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
           className="h-auto w-full touch-pan-y select-none"
           role="img"
           aria-label={`${symbol}の価格推移と売買タイミングチャート`}
-          onMouseMove={handleSvgPointerMove}
-          onMouseLeave={() => {
-            setHoverIndex(null);
-            setHoveredTradeId(null);
+          onPointerDown={handleSvgPointerDown}
+          onPointerMove={handleSvgPointerMove}
+          onPointerUp={handleSvgPointerEnd}
+          onPointerCancel={handleSvgPointerEnd}
+          onPointerLeave={(e) => {
+            if (e.pointerType !== "touch") {
+              setHoverIndex(null);
+              setHoveredClusterId(null);
+            }
           }}
         >
           <defs>
@@ -595,6 +966,54 @@ export function StockPriceChart({
             </g>
           ))}
 
+          {/* Volume Sub-chart */}
+          {effectiveShowVolume && computed.maxVolume > 0 && (
+            <g>
+              <line
+                x1={padLeft}
+                y1={volumeTop}
+                x2={width - padRight}
+                y2={volumeTop}
+                stroke="#e4e7ec"
+                strokeWidth={0.8}
+              />
+              <text
+                x={padLeft - 8}
+                y={volumeTop + 10}
+                textAnchor="end"
+                fontSize={9.5}
+                fill="#596375"
+              >
+                出来高
+              </text>
+              {computed.plottedPoints.map((p, idx) => {
+                if (typeof p.volume !== "number" || p.volume <= 0) return null;
+                const barH = Math.max(
+                  1,
+                  (p.volume / computed.maxVolume) * volumeBandH,
+                );
+                const prevClose =
+                  idx > 0 ? computed.plottedPoints[idx - 1].close : p.close;
+                const isUp =
+                  typeof p.open === "number"
+                    ? p.close >= p.open
+                    : p.close >= prevClose;
+                return (
+                  <rect
+                    key={p.date}
+                    x={p.x - computed.candleWidth / 2}
+                    y={volumeTop + volumeBandH - barH}
+                    width={computed.candleWidth}
+                    height={barH}
+                    rx={0.8}
+                    fill={isUp ? "#047857" : "#be123c"}
+                    fillOpacity={hoverIndex === idx ? 0.65 : 0.25}
+                  />
+                );
+              })}
+            </g>
+          )}
+
           {/* X Axis Labels */}
           {computed.xTicks.map((tick, idx) => (
             <text
@@ -616,20 +1035,74 @@ export function StockPriceChart({
             </text>
           ))}
 
-          {/* Area Fill & Price Line */}
-          {computed.areaPath && (
-            <path d={computed.areaPath} fill={`url(#${gradientId})`} />
+          {/* Price Series: Line OR Candlestick */}
+          {effectiveChartStyle === "candle" ? (
+            <g>
+              {computed.plottedPoints.map((p) => {
+                const open = p.open ?? p.close;
+                const yOpen = p.yOpen ?? p.y;
+                const yHigh = p.yHigh ?? Math.min(yOpen, p.y);
+                const yLow = p.yLow ?? Math.max(yOpen, p.y);
+                const isUp = p.close >= open;
+                const color = isUp ? "#047857" : "#be123c";
+                const bodyTop = Math.min(yOpen, p.y);
+                const bodyHeight = Math.max(1.4, Math.abs(p.y - yOpen));
+                return (
+                  <g key={p.date}>
+                    <line
+                      x1={p.x}
+                      y1={yHigh}
+                      x2={p.x}
+                      y2={yLow}
+                      stroke={color}
+                      strokeWidth={1.1}
+                    />
+                    <rect
+                      x={p.x - computed.candleWidth / 2}
+                      y={bodyTop}
+                      width={computed.candleWidth}
+                      height={bodyHeight}
+                      fill={isUp ? "#ffffff" : color}
+                      stroke={color}
+                      strokeWidth={1.1}
+                      rx={0.6}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+          ) : (
+            <>
+              {computed.areaPath && (
+                <path d={computed.areaPath} fill={`url(#${gradientId})`} />
+              )}
+              {computed.linePath && (
+                <path
+                  d={computed.linePath}
+                  fill="none"
+                  stroke={lineColor}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              )}
+            </>
           )}
-          {computed.linePath && (
+
+          {/* Moving Average Lines */}
+          {computed.maSeries.map((ma) => (
             <path
-              d={computed.linePath}
+              key={ma.period}
+              d={ma.path}
               fill="none"
-              stroke={lineColor}
-              strokeWidth={2}
+              stroke={ma.color}
+              strokeWidth={1.4}
+              strokeOpacity={0.85}
               strokeLinejoin="round"
               strokeLinecap="round"
+              pointerEvents="none"
             />
-          )}
+          ))}
 
           {/* Average Cost Reference Line */}
           {avgCostY !== null && typeof avgCost === "number" && (
@@ -667,14 +1140,14 @@ export function StockPriceChart({
             </g>
           )}
 
-          {/* Hover Crosshair */}
+          {/* Hover / Touch Crosshair */}
           {activePoint && (
             <g pointerEvents="none">
               <line
                 x1={activePoint.x}
                 y1={padTop}
                 x2={activePoint.x}
-                y2={padTop + plotH}
+                y2={effectiveShowVolume ? volumeTop + volumeBandH : padTop + plotH}
                 stroke="#94a3b8"
                 strokeWidth={1}
                 strokeDasharray="3 3"
@@ -690,58 +1163,114 @@ export function StockPriceChart({
             </g>
           )}
 
-          {/* Trade Timing Markers */}
+          {/* Clustered Trade Timing Markers */}
           {showTrades &&
-            computed.plottedTrades.map(({ trade, x, y }) => {
-              const isBuy = trade.side === "BUY";
+            computed.tradeClusters.map((cluster) => {
               const isHighlighted =
-                trade.id === hoveredTradeId || trade.id === highlightedTradeId;
-              const fill = isBuy ? "#047857" : "#be123c";
-              const haloFill = isBuy ? "#d1fae5" : "#ffe4e6";
-              const r = isHighlighted ? 8.5 : 6.5;
+                cluster.id === hoveredClusterId ||
+                (highlightedTradeId !== null &&
+                  cluster.trades.some((t) => t.id === highlightedTradeId));
+              const fill =
+                cluster.kind === "BUY"
+                  ? "#047857"
+                  : cluster.kind === "SELL"
+                    ? "#be123c"
+                    : "#4338ca";
+              const haloFill =
+                cluster.kind === "BUY"
+                  ? "#d1fae5"
+                  : cluster.kind === "SELL"
+                    ? "#ffe4e6"
+                    : "#e0e7ff";
+              const isMulti = cluster.trades.length > 1;
+              const label =
+                cluster.kind === "MIXED"
+                  ? `買売`
+                  : isMulti
+                    ? `${cluster.kind === "BUY" ? "買" : "売"}${cluster.trades.length}`
+                    : cluster.kind === "BUY"
+                      ? "買"
+                      : "売";
+              const r = isHighlighted ? 9 : 7;
 
               return (
                 <g
-                  key={trade.id}
+                  key={cluster.id}
                   className="cursor-pointer"
-                  onMouseEnter={() => setHoveredTradeId(trade.id)}
-                  onMouseLeave={() => setHoveredTradeId(null)}
-                  onClick={() => onSelectTrade?.(trade)}
+                  onPointerEnter={() => setHoveredClusterId(cluster.id)}
+                  onPointerLeave={() => setHoveredClusterId(null)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setHoveredClusterId((prev) =>
+                      prev === cluster.id ? null : cluster.id,
+                    );
+                    onSelectTrade?.(cluster.trades[0]);
+                  }}
                 >
                   {/* Subtle vertical drop line */}
                   <line
-                    x1={x}
-                    y1={y}
-                    x2={x}
+                    x1={cluster.x}
+                    y1={cluster.y}
+                    x2={cluster.x}
                     y2={padTop + plotH}
                     stroke={fill}
                     strokeOpacity={isHighlighted ? 0.5 : 0.2}
                     strokeDasharray="2 3"
                     strokeWidth={isHighlighted ? 1.4 : 1}
                   />
-                  {/* Highlight Halo */}
-                  {isHighlighted && (
-                    <circle cx={x} cy={y} r={r + 5} fill={haloFill} />
+                  {isMulti ? (
+                    <>
+                      {isHighlighted && (
+                        <rect
+                          x={cluster.x - 18}
+                          y={cluster.y - 12}
+                          width={36}
+                          height={24}
+                          rx={12}
+                          fill={haloFill}
+                        />
+                      )}
+                      <rect
+                        x={cluster.x - 14}
+                        y={cluster.y - 8.5}
+                        width={28}
+                        height={17}
+                        rx={8.5}
+                        fill={fill}
+                        stroke="#ffffff"
+                        strokeWidth={2}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      {isHighlighted && (
+                        <circle
+                          cx={cluster.x}
+                          cy={cluster.y}
+                          r={r + 5}
+                          fill={haloFill}
+                        />
+                      )}
+                      <circle
+                        cx={cluster.x}
+                        cy={cluster.y}
+                        r={r}
+                        fill={fill}
+                        stroke="#ffffff"
+                        strokeWidth={2}
+                      />
+                    </>
                   )}
-                  {/* Outer white ring + solid badge */}
-                  <circle
-                    cx={x}
-                    cy={y}
-                    r={r}
-                    fill={fill}
-                    stroke="#ffffff"
-                    strokeWidth={2}
-                  />
                   <text
-                    x={x}
-                    y={y + 3.2}
+                    x={cluster.x}
+                    y={cluster.y + 3.1}
                     textAnchor="middle"
-                    fontSize={isHighlighted ? 9 : 8}
+                    fontSize={isMulti ? 8.2 : isHighlighted ? 9 : 8}
                     fontWeight={700}
                     fill="#ffffff"
                     pointerEvents="none"
                   >
-                    {isBuy ? "買" : "売"}
+                    {label}
                   </text>
                 </g>
               );
@@ -764,6 +1293,15 @@ export function StockPriceChart({
             </span>
             売却 ({computed.sellCount})
           </span>
+          {computed.maSeries.map((ma) => (
+            <span key={ma.period} className="inline-flex items-center gap-1">
+              <span
+                className="inline-block h-0.5 w-3 rounded-full"
+                style={{ backgroundColor: ma.color }}
+              />
+              {ma.label}
+            </span>
+          ))}
           {computed.hiddenTradesCount > 0 && (
             <button
               type="button"

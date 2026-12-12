@@ -23,6 +23,7 @@ import type {
   DividendRecord,
   Holding,
   ImportHistoryItem,
+  LastImportUndo,
   Trade,
 } from "./types";
 
@@ -34,6 +35,7 @@ interface PortfolioState {
   dividends: DividendRecord[];
   dividendForecasts: Record<string, DividendForecast>;
   importHistory: ImportHistoryItem[];
+  lastImportUndo: LastImportUndo | null;
   usdJpyRate: number;
   dataMode: DataMode;
 }
@@ -44,6 +46,7 @@ const DEFAULT_STATE: PortfolioState = {
   dividends: INITIAL_DIVIDENDS,
   dividendForecasts: INITIAL_DIVIDEND_FORECASTS,
   importHistory: INITIAL_IMPORT_HISTORY,
+  lastImportUndo: null,
   usdJpyRate: DEFAULT_USD_JPY_RATE,
   dataMode: "sample",
 };
@@ -53,6 +56,23 @@ const listeners = new Set<() => void>();
 
 function emitChange() {
   listeners.forEach((listener) => listener());
+}
+
+function createUndoSnapshot(
+  current: PortfolioState,
+  historyItem: ImportHistoryItem,
+): LastImportUndo {
+  return {
+    historyItemId: historyItem.id,
+    fileName: historyItem.fileName,
+    kind: historyItem.kind,
+    previousHoldings: current.holdings,
+    previousTrades: current.trades,
+    previousDividends: current.dividends,
+    previousDividendForecasts: current.dividendForecasts,
+    previousImportHistory: current.importHistory,
+    previousDataMode: current.dataMode,
+  };
 }
 
 function readClientState(): PortfolioState {
@@ -97,12 +117,20 @@ function readClientState(): PortfolioState {
           ? INITIAL_DIVIDEND_FORECASTS
           : {};
 
+    const lastImportUndo =
+      parsed.lastImportUndo &&
+      typeof parsed.lastImportUndo === "object" &&
+      typeof parsed.lastImportUndo.historyItemId === "string"
+        ? parsed.lastImportUndo
+        : null;
+
     cachedClientState = {
       holdings,
       trades,
       dividends,
       dividendForecasts,
       importHistory,
+      lastImportUndo,
       usdJpyRate:
         typeof parsed.usdJpyRate === "number" && parsed.usdJpyRate > 0
           ? parsed.usdJpyRate
@@ -122,7 +150,16 @@ function writeClientState(nextState: PortfolioState) {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch {
-      // Ignore storage quota errors in browser-local mode
+      // If quota exceeded due to undo snapshot, retry without undo snapshot
+      if (nextState.lastImportUndo) {
+        try {
+          const compact = { ...nextState, lastImportUndo: null };
+          cachedClientState = compact;
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+        } catch {
+          // Ignore storage quota errors in browser-local mode
+        }
+      }
     }
   }
   emitChange();
@@ -153,6 +190,7 @@ function getServerSnapshot(): PortfolioState {
 
 interface PortfolioContextValue extends PortfolioState {
   setUsdJpyRate: (rate: number) => void;
+  updateHoldingAvgFxRate: (holdingId: string, avgFxRate?: number) => void;
   importTrades: (newTrades: Trade[], historyItem: ImportHistoryItem) => void;
   importHoldings: (
     newHoldings: Holding[],
@@ -163,6 +201,7 @@ interface PortfolioContextValue extends PortfolioState {
     newDividends: DividendRecord[],
     historyItem: ImportHistoryItem,
   ) => void;
+  undoLastImport: () => boolean;
   addDividend: (record: DividendRecord) => void;
   deleteDividend: (id: string) => void;
   upsertDividendForecast: (forecast: DividendForecast) => void;
@@ -190,21 +229,44 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     writeClientState({ ...current, usdJpyRate: Number(rate.toFixed(2)) });
   }, []);
 
+  const updateHoldingAvgFxRate = useCallback(
+    (holdingId: string, avgFxRate?: number) => {
+      const current = readClientState();
+      const nextRate =
+        typeof avgFxRate === "number" &&
+        Number.isFinite(avgFxRate) &&
+        avgFxRate > 0
+          ? Number(avgFxRate.toFixed(2))
+          : undefined;
+      writeClientState({
+        ...current,
+        holdings: current.holdings.map((h) =>
+          h.id === holdingId ? { ...h, avgFxRate: nextRate } : h,
+        ),
+      });
+    },
+    [],
+  );
+
   const importTrades = useCallback(
     (newTrades: Trade[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
-      const baseTrades = current.trades;
+      const isFromSample = current.dataMode === "sample";
+      const undo = createUndoSnapshot(current, historyItem);
+      const baseTrades = isFromSample ? [] : current.trades;
       const mergedTrades = [...newTrades, ...baseTrades].sort((a, b) =>
         b.tradeDate.localeCompare(a.tradeDate),
       );
-      const nextHistory =
-        current.dataMode === "sample"
-          ? [historyItem]
-          : [historyItem, ...current.importHistory];
       writeClientState({
         ...current,
+        holdings: isFromSample ? [] : current.holdings,
         trades: mergedTrades,
-        importHistory: nextHistory,
+        dividends: isFromSample ? [] : current.dividends,
+        dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        importHistory: isFromSample
+          ? [historyItem]
+          : [historyItem, ...current.importHistory],
+        lastImportUndo: undo,
         dataMode: "real",
       });
     },
@@ -218,30 +280,55 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       historyItem: ImportHistoryItem,
     ) => {
       const current = readClientState();
+      const isFromSample = current.dataMode === "sample";
+      const undo = createUndoSnapshot(current, historyItem);
+      const baseHoldings = isFromSample ? [] : current.holdings;
       let nextHoldings: Holding[];
 
-      if (mode === "replace") {
-        nextHoldings = newHoldings;
+      if (mode === "replace" || isFromSample) {
+        // Preserve manually entered avgFxRate on matching keys when replacing real holdings
+        const prevFxByKey = new Map<string, number>();
+        if (!isFromSample) {
+          for (const h of baseHoldings) {
+            if (typeof h.avgFxRate === "number" && h.avgFxRate > 0) {
+              prevFxByKey.set(getHoldingKey(h), h.avgFxRate);
+            }
+          }
+        }
+        nextHoldings = newHoldings.map((incoming) => {
+          const preservedFx = prevFxByKey.get(getHoldingKey(incoming));
+          return preservedFx && !incoming.avgFxRate
+            ? { ...incoming, avgFxRate: preservedFx }
+            : incoming;
+        });
       } else {
         const byKey = new Map<string, Holding>();
-        for (const h of current.holdings) {
+        for (const h of baseHoldings) {
           byKey.set(getHoldingKey(h), h);
         }
         for (const incoming of newHoldings) {
-          byKey.set(getHoldingKey(incoming), incoming);
+          const key = getHoldingKey(incoming);
+          const existing = byKey.get(key);
+          byKey.set(
+            key,
+            existing?.avgFxRate && !incoming.avgFxRate
+              ? { ...incoming, avgFxRate: existing.avgFxRate }
+              : incoming,
+          );
         }
         nextHoldings = Array.from(byKey.values());
       }
 
-      const nextHistory =
-        current.dataMode === "sample"
-          ? [historyItem]
-          : [historyItem, ...current.importHistory];
-
       writeClientState({
         ...current,
         holdings: nextHoldings,
-        importHistory: nextHistory,
+        trades: isFromSample ? [] : current.trades,
+        dividends: isFromSample ? [] : current.dividends,
+        dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        importHistory: isFromSample
+          ? [historyItem]
+          : [historyItem, ...current.importHistory],
+        lastImportUndo: undo,
         dataMode: "real",
       });
     },
@@ -251,24 +338,44 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const importDividends = useCallback(
     (newDividends: DividendRecord[], historyItem: ImportHistoryItem) => {
       const current = readClientState();
-      const baseDividends =
-        current.dataMode === "sample" ? [] : current.dividends;
+      const isFromSample = current.dataMode === "sample";
+      const undo = createUndoSnapshot(current, historyItem);
+      const baseDividends = isFromSample ? [] : current.dividends;
       const mergedDividends = [...newDividends, ...baseDividends].sort((a, b) =>
         b.paymentDate.localeCompare(a.paymentDate),
       );
-      const nextHistory =
-        current.dataMode === "sample"
-          ? [historyItem]
-          : [historyItem, ...current.importHistory];
       writeClientState({
         ...current,
+        holdings: isFromSample ? [] : current.holdings,
+        trades: isFromSample ? [] : current.trades,
         dividends: mergedDividends,
-        importHistory: nextHistory,
+        dividendForecasts: isFromSample ? {} : current.dividendForecasts,
+        importHistory: isFromSample
+          ? [historyItem]
+          : [historyItem, ...current.importHistory],
+        lastImportUndo: undo,
         dataMode: "real",
       });
     },
     [],
   );
+
+  const undoLastImport = useCallback((): boolean => {
+    const current = readClientState();
+    const undo = current.lastImportUndo;
+    if (!undo) return false;
+    writeClientState({
+      ...current,
+      holdings: undo.previousHoldings,
+      trades: undo.previousTrades,
+      dividends: undo.previousDividends,
+      dividendForecasts: undo.previousDividendForecasts,
+      importHistory: undo.previousImportHistory,
+      dataMode: undo.previousDataMode,
+      lastImportUndo: null,
+    });
+    return true;
+  }, []);
 
   const addDividend = useCallback((record: DividendRecord) => {
     const current = readClientState();
@@ -355,6 +462,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       dividends: [],
       dividendForecasts: {},
       importHistory: [],
+      lastImportUndo: null,
       usdJpyRate: current.usdJpyRate,
       dataMode: "empty",
     });
@@ -368,9 +476,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     () => ({
       ...state,
       setUsdJpyRate,
+      updateHoldingAvgFxRate,
       importTrades,
       importHoldings,
       importDividends,
+      undoLastImport,
       addDividend,
       deleteDividend,
       upsertDividendForecast,
@@ -382,9 +492,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     [
       state,
       setUsdJpyRate,
+      updateHoldingAvgFxRate,
       importTrades,
       importHoldings,
       importDividends,
+      undoLastImport,
       addDividend,
       deleteDividend,
       upsertDividendForecast,

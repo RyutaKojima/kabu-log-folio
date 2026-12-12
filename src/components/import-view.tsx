@@ -20,6 +20,7 @@ import {
   SAMPLE_SBI_TRADES_CSV,
   buildMaskedCsvStructureSummary,
   decodeCsvFile,
+  detectSbiCsvKind,
   parseCsvMatrix,
   parseHoldingsWithManualMapping,
   parseSbiDividendsCsv,
@@ -34,6 +35,12 @@ import type {
   ParsedCsvResult,
   Trade,
 } from "@/lib/types";
+
+const CSV_KIND_LABELS: Record<CsvImportKind, string> = {
+  SBI_HOLDINGS: "SBI証券 保有証券CSV（SaveFile）",
+  SBI_TRADES: "SBI証券 約定履歴CSV",
+  SBI_DIVIDENDS: "SBI証券 配当金・分配金履歴CSV",
+};
 
 type ActivePreview =
   | {
@@ -89,11 +96,13 @@ export function ImportView() {
     trades,
     dividends,
     importHistory,
+    lastImportUndo,
     usdJpyRate,
     dataMode,
     importTrades,
     importHoldings,
     importDividends,
+    undoLastImport,
     clearAllData,
   } = usePortfolio();
 
@@ -107,11 +116,16 @@ export function ImportView() {
   const [showMapping, setShowMapping] = useState(false);
   const [mapping, setMapping] = useState<HoldingsColumnMapping | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [autoDetectedNotice, setAutoDetectedNotice] = useState<string | null>(
+    null,
+  );
+  const [undoBanner, setUndoBanner] = useState<string | null>(null);
   const [showStructureText, setShowStructureText] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "fallback">(
     "idle",
   );
   const [completedBanner, setCompletedBanner] = useState<{
+    historyItemId: string;
     kind: CsvImportKind;
     importedCount: number;
     skippedCount: number;
@@ -124,6 +138,8 @@ export function ImportView() {
     setShowMapping(false);
     setMapping(null);
     setFileError(null);
+    setAutoDetectedNotice(null);
+    setUndoBanner(null);
     setShowStructureText(false);
     setCopyStatus("idle");
     setCompletedBanner(null);
@@ -137,6 +153,7 @@ export function ImportView() {
   ) => {
     setFileError(null);
     setCompletedBanner(null);
+    setUndoBanner(null);
     setShowStructureText(false);
     setCopyStatus("idle");
     if (targetKind === "SBI_TRADES") {
@@ -144,7 +161,7 @@ export function ImportView() {
         text,
         encoding,
         fileName,
-        trades,
+        dataMode === "sample" ? [] : trades,
         usdJpyRate,
       );
       setPreview({
@@ -189,6 +206,7 @@ export function ImportView() {
 
   const handleFile = async (file: File) => {
     setFileError(null);
+    setAutoDetectedNotice(null);
     const lowerName = file.name.toLowerCase();
     if (
       /\.(png|jpe?g|gif|webp|heic|pdf|zip|docx?|xlsx?|pptx?)$/.test(lowerName)
@@ -208,7 +226,16 @@ export function ImportView() {
     }
     try {
       const { text, encoding } = await decodeCsvFile(file);
-      processCsvText(text, encoding, file.name, kind);
+      const detected = detectSbiCsvKind(text);
+      let effectiveKind = kind;
+      if (detected && detected !== kind) {
+        effectiveKind = detected;
+        setKind(detected);
+        setAutoDetectedNotice(
+          `CSVの内容から「${CSV_KIND_LABELS[detected]}」と自動判別して切り替えました。`,
+        );
+      }
+      processCsvText(text, encoding, file.name, effectiveKind);
     } catch {
       setPreview(null);
       setFileError(
@@ -335,9 +362,23 @@ export function ImportView() {
     setCopyStatus("fallback");
   };
 
+  const handleUndoImport = () => {
+    const fileName = lastImportUndo?.fileName ?? completedBanner?.fileName;
+    const ok = undoLastImport();
+    if (ok) {
+      setCompletedBanner(null);
+      setUndoBanner(
+        fileName
+          ? `直前のインポート（${fileName}）を取り消し、取込前の状態に戻しました。`
+          : "直前のインポートを取り消し、取込前の状態に戻しました。",
+      );
+    }
+  };
+
   const handleCommitImport = () => {
     if (!preview) return;
     const now = new Date().toISOString();
+    const historyItemId = `imp-${Date.now()}`;
 
     if (preview.kind === "SBI_TRADES") {
       const validTrades = preview.result.rows
@@ -350,7 +391,7 @@ export function ImportView() {
       if (validTrades.length === 0) return;
 
       importTrades(validTrades, {
-        id: `imp-${Date.now()}`,
+        id: historyItemId,
         importedAt: now,
         fileName: preview.fileName,
         kind: "SBI_TRADES",
@@ -361,6 +402,7 @@ export function ImportView() {
       });
 
       setCompletedBanner({
+        historyItemId,
         kind: "SBI_TRADES",
         importedCount: validTrades.length,
         skippedCount: preview.result.duplicateCount,
@@ -379,7 +421,7 @@ export function ImportView() {
       if (validDividends.length === 0) return;
 
       importDividends(validDividends, {
-        id: `imp-${Date.now()}`,
+        id: historyItemId,
         importedAt: now,
         fileName: preview.fileName,
         kind: "SBI_DIVIDENDS",
@@ -390,6 +432,7 @@ export function ImportView() {
       });
 
       setCompletedBanner({
+        historyItemId,
         kind: "SBI_DIVIDENDS",
         importedCount: validDividends.length,
         skippedCount: preview.result.duplicateCount,
@@ -408,7 +451,7 @@ export function ImportView() {
       if (validHoldings.length === 0) return;
 
       importHoldings(validHoldings, holdingsMode, {
-        id: `imp-${Date.now()}`,
+        id: historyItemId,
         importedAt: now,
         fileName: preview.fileName,
         kind: "SBI_HOLDINGS",
@@ -420,6 +463,7 @@ export function ImportView() {
       });
 
       setCompletedBanner({
+        historyItemId,
         kind: "SBI_HOLDINGS",
         importedCount: validHoldings.length,
         skippedCount: 0,
@@ -428,6 +472,9 @@ export function ImportView() {
       setPreview(null);
       setShowMapping(false);
     }
+
+    setAutoDetectedNotice(null);
+    setUndoBanner(null);
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -452,7 +499,7 @@ export function ImportView() {
             CSVインポート
           </h1>
           <p className="mt-1 text-sm text-ink-secondary">
-            SBI証券の保有証券CSV（SaveFile）、約定履歴CSV、配当金・分配金履歴CSVを取り込めます（Shift_JIS / UTF-8 自動判別）。
+            SBI証券の保有証券CSV（SaveFile）、約定履歴CSV、配当金・分配金履歴CSVを取り込めます（種別・文字コードを自動判別）。
           </p>
         </div>
 
@@ -489,6 +536,23 @@ export function ImportView() {
         </p>
       </div>
 
+      {/* Undo Confirmation Banner */}
+      {undoBanner && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-brand/25 bg-brand-soft/60 px-4 py-3 text-xs font-medium text-brand"
+        >
+          <span>{undoBanner}</span>
+          <button
+            type="button"
+            onClick={() => setUndoBanner(null)}
+            className="rounded px-2 py-0.5 text-[11px] font-semibold hover:bg-card"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
       {/* Completion Banner */}
       {completedBanner && (
         <div
@@ -507,32 +571,49 @@ export function ImportView() {
               ファイル: {completedBanner.fileName}
             </div>
           </div>
-          <Link
-            href={
-              completedBanner.kind === "SBI_TRADES"
-                ? "/trades"
+          <div className="flex flex-wrap items-center gap-2">
+            {lastImportUndo?.historyItemId === completedBanner.historyItemId && (
+              <button
+                type="button"
+                id="btn-undo-last-import-banner"
+                onClick={handleUndoImport}
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-emerald-300 bg-card px-3 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50"
+              >
+                取り消す
+              </button>
+            )}
+            <Link
+              href={
+                completedBanner.kind === "SBI_TRADES"
+                  ? "/trades"
+                  : completedBanner.kind === "SBI_DIVIDENDS"
+                    ? "/dividends"
+                    : "/"
+              }
+              className="inline-flex shrink-0 items-center justify-center rounded-lg bg-gain px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              {completedBanner.kind === "SBI_TRADES"
+                ? "売買記録で確認する →"
                 : completedBanner.kind === "SBI_DIVIDENDS"
-                  ? "/dividends"
-                  : "/"
-            }
-            className="inline-flex shrink-0 items-center justify-center rounded-lg bg-gain px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
-          >
-            {completedBanner.kind === "SBI_TRADES"
-              ? "売買記録で確認する →"
-              : completedBanner.kind === "SBI_DIVIDENDS"
-                ? "配当管理で確認する →"
-                : "保有銘柄一覧で確認する →"}
-          </Link>
+                  ? "配当管理で確認する →"
+                  : "保有銘柄一覧で確認する →"}
+            </Link>
+          </div>
         </div>
       )}
 
       {/* Step 1: Select Import Kind */}
       <section className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
-        <div className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-brand text-[11px] font-bold text-white">
-            1
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-ink-muted">
+          <div className="flex items-center gap-2">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-brand text-[11px] font-bold text-white">
+              1
+            </span>
+            取り込む CSV の種別を選択
+          </div>
+          <span className="rounded bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+            ファイル選択時に種別を自動判別します
           </span>
-          取り込む CSV の種別を選択
         </div>
 
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
@@ -746,6 +827,15 @@ export function ImportView() {
             {fileError}
           </div>
         )}
+
+        {autoDetectedNotice && (
+          <div
+            role="status"
+            className="mt-3 rounded-lg border border-brand/25 bg-brand-soft/60 px-3.5 py-2.5 text-xs font-medium text-brand"
+          >
+            {autoDetectedNotice}
+          </div>
+        )}
       </section>
 
       {/* Step 3: Preview & Validation */}
@@ -791,6 +881,12 @@ export function ImportView() {
               )}
             </div>
           </div>
+
+          {dataMode === "sample" && (
+            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900">
+              現在サンプル表示中です。取り込みを実行すると、サンプルデータ（保有・売買・配当）は自動的にクリアされ、取り込んだ実データのみへ切り替わります（サンプルと混在しません）。
+            </div>
+          )}
 
           {/* Diagnostic Notes (Skipped sections / summary rows / lot aggregation) */}
           {((preview.result.skippedSections &&
@@ -1308,54 +1404,78 @@ export function ImportView() {
 
       {/* Step 4: Recent Import History */}
       <section className="rounded-xl border border-hairline bg-card p-5 shadow-2xs">
-        <h2 className="text-sm font-bold text-ink">最近のインポート履歴</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-ink">最近のインポート履歴</h2>
+          {lastImportUndo && (
+            <button
+              type="button"
+              id="btn-undo-last-import-history"
+              onClick={handleUndoImport}
+              className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-brand hover:bg-brand-soft hover:text-brand"
+            >
+              直前のインポートを取り消す
+            </button>
+          )}
+        </div>
         {importHistory.length === 0 ? (
           <p className="mt-3 text-xs text-ink-muted">
             インポート履歴はまだありません。
           </p>
         ) : (
           <ul className="mt-3 divide-y divide-hairline">
-            {importHistory.map((item) => (
-              <li
-                key={item.id}
-                className="flex flex-col gap-1.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-semibold text-ink">
-                      {item.fileName}
-                    </span>
-                    <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
-                      {item.kind === "SBI_TRADES"
-                        ? "約定履歴"
-                        : item.kind === "SBI_DIVIDENDS"
-                          ? "配当履歴"
-                          : "保有証券"}
-                    </span>
-                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
-                      {item.encoding}
-                    </span>
+            {importHistory.map((item) => {
+              const canUndo = lastImportUndo?.historyItemId === item.id;
+              return (
+                <li
+                  key={item.id}
+                  className="flex flex-col gap-1.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-ink">
+                        {item.fileName}
+                      </span>
+                      <span className="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
+                        {item.kind === "SBI_TRADES"
+                          ? "約定履歴"
+                          : item.kind === "SBI_DIVIDENDS"
+                            ? "配当履歴"
+                            : "保有証券"}
+                      </span>
+                      <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
+                        {item.encoding}
+                      </span>
+                    </div>
+                    <div className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
+                      {formatDateTimeJP(item.importedAt)}
+                      {item.mode
+                        ? ` ・ ${item.mode === "merge" ? "マージ更新" : "全件置換"}`
+                        : ""}
+                    </div>
                   </div>
-                  <div className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
-                    {formatDateTimeJP(item.importedAt)}
-                    {item.mode
-                      ? ` ・ ${item.mode === "merge" ? "マージ更新" : "全件置換"}`
-                      : ""}
+                  <div className="tabular-nums flex shrink-0 items-center gap-2 font-semibold">
+                    <span className="text-gain">+{item.importedCount}件</span>
+                    {item.skippedCount > 0 && (
+                      <span className="text-amber-700">
+                        スキップ {item.skippedCount}
+                      </span>
+                    )}
+                    {item.errorCount > 0 && (
+                      <span className="text-loss">エラー {item.errorCount}</span>
+                    )}
+                    {canUndo && (
+                      <button
+                        type="button"
+                        onClick={handleUndoImport}
+                        className="ml-1 rounded border border-hairline px-2 py-0.5 text-[11px] font-semibold text-ink-secondary hover:border-brand hover:bg-brand-soft hover:text-brand"
+                      >
+                        元に戻す
+                      </button>
+                    )}
                   </div>
-                </div>
-                <div className="tabular-nums flex shrink-0 items-center gap-2 font-semibold">
-                  <span className="text-gain">+{item.importedCount}件</span>
-                  {item.skippedCount > 0 && (
-                    <span className="text-amber-700">
-                      スキップ {item.skippedCount}
-                    </span>
-                  )}
-                  {item.errorCount > 0 && (
-                    <span className="text-loss">エラー {item.errorCount}</span>
-                  )}
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

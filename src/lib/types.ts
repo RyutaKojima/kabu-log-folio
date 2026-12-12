@@ -25,6 +25,7 @@ export interface Holding {
   quantity: number;
   avgCost: number;
   currentPrice: number;
+  avgFxRate?: number; // Acquisition USD -> JPY rate for USD holdings (optional)
   priceUnit?: number; // 1 for stocks, 10000 for standard Japanese mutual funds (基準価額 per 10,000口)
   dividendMethod?: string; // e.g. "再投資" | "受取"
   sector?: string;
@@ -59,6 +60,7 @@ export interface DividendForecast {
   annualDividendPerShare: number; // Native currency (per share, or per 10,000 units for FUND)
   currency: Currency;
   paymentMonths: number[]; // 1..12, e.g. [6, 12] or [3, 6, 9, 12]
+  monthlyAmounts?: Record<number, number>; // Optional per-month dividend per share (reflecting interim/year-end weights)
   note?: string;
   source?: DividendForecastSource;
   sourceLabel?: string;
@@ -79,6 +81,7 @@ export interface AutoDividendInfoItem {
   currency?: Currency;
   annualDividendPerShare?: number;
   paymentMonths?: number[];
+  monthlyAmounts?: Record<number, number>;
   exDividendMonths?: number[];
   paymentCount?: number;
   latestExDate?: string;
@@ -137,6 +140,18 @@ export interface ImportHistoryItem {
   skippedCount: number;
   errorCount: number;
   mode?: "merge" | "replace";
+}
+
+export interface LastImportUndo {
+  historyItemId: string;
+  fileName: string;
+  kind: CsvImportKind;
+  previousHoldings: Holding[];
+  previousTrades: Trade[];
+  previousDividends: DividendRecord[];
+  previousDividendForecasts: Record<string, DividendForecast>;
+  previousImportHistory: ImportHistoryItem[];
+  previousDataMode: DataMode;
 }
 
 export interface HoldingsColumnMapping {
