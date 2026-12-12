@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -15,6 +15,7 @@ import {
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { AccountType, Holding, Market } from "@/lib/types";
+import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 
 type SortKey = "value_desc" | "pnl_rate_desc" | "pnl_desc" | "symbol_asc";
 
@@ -39,6 +40,9 @@ export function HoldingsView() {
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("value_desc");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const closeDetail = useCallback(() => setSelectedId(null), []);
+  useBodyScrollLock(selectedId !== null, closeDetail);
 
   const enrichedAll = useMemo<EnrichedHolding[]>(() => {
     const raw = holdings.map((holding) => ({
@@ -613,14 +617,14 @@ export function HoldingsView() {
       {/* Holding Detail Drawer */}
       {selectedItem && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-ink/35 backdrop-blur-[1px] sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="holding-detail-title"
-          onClick={() => setSelectedId(null)}
+          onClick={closeDetail}
         >
           <div
-            className="max-h-[88vh] w-full overflow-y-auto rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="max-h-[88vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl sm:max-w-lg sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
