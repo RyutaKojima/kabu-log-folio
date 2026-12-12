@@ -1,27 +1,49 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --surface-canvas: #f6f7f9;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1f3f6;
+  --border-hairline: #e4e7ec;
+  --border-strong: #d0d5dd;
+  --ink-primary: #111827;
+  --ink-secondary: #475467;
+  --ink-muted: #667085;
+  --brand-primary: #16324f;
+  --brand-hover: #0f243a;
+  --brand-soft: #eef3f8;
+  --gain-ink: #047857;
+  --gain-bg: #ecfdf5;
+  --loss-ink: #be123c;
+  --loss-bg: #fff1f2;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-canvas: var(--surface-canvas);
+  --color-card: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-hairline: var(--border-hairline);
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-soft: var(--brand-soft);
+  --color-gain: var(--gain-ink);
+  --color-gain-bg: var(--gain-bg);
+  --color-loss: var(--loss-ink);
+  --color-loss-bg: var(--loss-bg);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
   font-family:
     var(--font-geist-sans),
     "Hiragino Kaku Gothic ProN",
@@ -29,4 +51,14 @@ body {
     "Yu Gothic UI",
     "Meiryo",
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
