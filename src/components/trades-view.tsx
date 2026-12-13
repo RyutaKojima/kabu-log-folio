@@ -24,6 +24,7 @@ import type {
   TradeSide,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
 import { StockPriceChart } from "./stock-price-chart";
 
 type TradeDisplayMode = "flat" | "monthly";
@@ -178,6 +179,16 @@ export function TradesView() {
 
   useBodyScrollLock(selectedTradeId !== null && !tradeModalOpen, closeDetail);
   useBodyScrollLock(tradeModalOpen, closeTradeModal);
+
+  const {
+    scrollRef: detailScrollRef,
+    backdropRef: detailBackdropRef,
+    progressRef: detailPullProgressRef,
+    pullState: detailPullState,
+  } = usePullToClose({
+    enabled: selectedTradeId !== null && !tradeModalOpen,
+    onClose: closeDetail,
+  });
 
   const selectedTrade = useMemo(
     () => trades.find((t) => t.id === selectedTradeId) ?? null,
@@ -1287,11 +1298,20 @@ export function TradesView() {
           aria-labelledby="trade-detail-title"
           onClick={closeDetail}
         >
-          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
+            ref={detailBackdropRef}
+            aria-hidden="true"
+            className="fixed inset-0 bg-ink/40"
+          />
+          <div
+            ref={detailScrollRef}
             className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
+            <PullToCloseHandle
+              pullState={detailPullState}
+              progressRef={detailPullProgressRef}
+            />
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-1.5">
