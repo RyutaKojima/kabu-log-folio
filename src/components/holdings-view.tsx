@@ -31,6 +31,7 @@ import type {
   WatchlistItem,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
 import { PortfolioAnalytics } from "./portfolio-analytics";
 import { StockPriceChart } from "./stock-price-chart";
 import {
@@ -216,6 +217,16 @@ export function HoldingsView() {
 
   useBodyScrollLock(selectedRowKey !== null && !holdingModalOpen, closeDetail);
   useBodyScrollLock(holdingModalOpen, closeHoldingModal);
+
+  const {
+    scrollRef: detailScrollRef,
+    backdropRef: detailBackdropRef,
+    progressRef: detailPullProgressRef,
+    pullState: detailPullState,
+  } = usePullToClose({
+    enabled: selectedRowKey !== null && !holdingModalOpen,
+    onClose: closeDetail,
+  });
 
   const derivedFxMap = useMemo(() => deriveAcquisitionFxRates(trades), [trades]);
 
@@ -1864,13 +1875,19 @@ export function HoldingsView() {
           >
             {/* Separate backdrop sibling so scrolling/SVG repaints inside the modal never invalidate a backdrop-filter ancestor */}
             <div
+              ref={detailBackdropRef}
               aria-hidden="true"
               className="fixed inset-0 bg-ink/40"
             />
             <div
+              ref={detailScrollRef}
               className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
               onClick={(e) => e.stopPropagation()}
             >
+              <PullToCloseHandle
+                pullState={detailPullState}
+                progressRef={detailPullProgressRef}
+              />
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5">
