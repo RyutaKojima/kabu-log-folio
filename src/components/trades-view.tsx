@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -16,6 +16,7 @@ import {
   getDividendSymbolKey,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   AccountType,
   Market,
@@ -135,19 +136,42 @@ export function TradesView() {
     deleteTrade,
   } = usePortfolio();
 
-  const [sideFilter, setSideFilter] = useState<"ALL" | TradeSide>("ALL");
-  const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
-  const [accountFilter, setAccountFilter] = useState<"ALL" | AccountType>(
+  const [sideFilter, setSideFilter] = usePersistentState<"ALL" | TradeSide>(
+    "trades.sideFilter",
     "ALL",
   );
-  const [tagFilter, setTagFilter] = useState<string>("ALL");
-  const [yearFilter, setYearFilter] = useState<string>("ALL");
-  const [dateFrom, setDateFrom] = useState<string>("");
-  const [dateTo, setDateTo] = useState<string>("");
-  const [displayMode, setDisplayMode] = useState<TradeDisplayMode>("flat");
-  const [pageSize, setPageSize] = useState<PageSizeOption>(30);
-  const [page, setPage] = useState<number>(1);
-  const [query, setQuery] = useState(initialQuery);
+  const [marketFilter, setMarketFilter] = usePersistentState<"ALL" | Market>(
+    "trades.marketFilter",
+    "ALL",
+  );
+  const [accountFilter, setAccountFilter] = usePersistentState<
+    "ALL" | AccountType
+  >("trades.accountFilter", "ALL");
+  const [tagFilter, setTagFilter] = usePersistentState(
+    "trades.tagFilter",
+    "ALL",
+  );
+  const [yearFilter, setYearFilter] = usePersistentState(
+    "trades.yearFilter",
+    "ALL",
+  );
+  const [dateFrom, setDateFrom] = usePersistentState("trades.dateFrom", "");
+  const [dateTo, setDateTo] = usePersistentState("trades.dateTo", "");
+  const [displayMode, setDisplayMode] = usePersistentState<TradeDisplayMode>(
+    "trades.displayMode",
+    "flat",
+  );
+  const [pageSize, setPageSize] = usePersistentState<PageSizeOption>(
+    "trades.pageSize",
+    30,
+  );
+  const [page, setPage] = usePersistentState("trades.page", 1);
+  const [query, setQuery] = usePersistentState("trades.query", initialQuery);
+
+  useEffect(() => {
+    if (initialQuery) setQuery(initialQuery);
+  }, [initialQuery, setQuery]);
+
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
 
   // Inline memo/tag editor inside Trade Detail Modal

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -14,6 +14,7 @@ import {
   formatQuantity,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import {
   SAMPLE_SBI_DIVIDENDS_CSV,
   SAMPLE_SBI_HOLDINGS_CSV,
@@ -115,10 +116,24 @@ export function ImportView() {
     tone: "ok" | "error";
     text: string;
   } | null>(null);
-  const [kind, setKind] = useState<CsvImportKind>(initialKind);
-  const [holdingsMode, setHoldingsMode] = useState<"merge" | "replace">(
+  const [kind, setKind] = usePersistentState<CsvImportKind>(
+    "import.kind",
+    initialKind,
+  );
+  const [holdingsMode, setHoldingsMode] = usePersistentState<
+    "merge" | "replace"
+  >(
+    "import.holdingsMode",
     "replace",
   );
+
+  useEffect(() => {
+    if (initialKindParam === "SBI_TRADES" ||
+        initialKindParam === "SBI_HOLDINGS" ||
+        initialKindParam === "SBI_DIVIDENDS") {
+      setKind(initialKindParam);
+    }
+  }, [initialKindParam, setKind]);
   const [isDragging, setIsDragging] = useState(false);
   const [preview, setPreview] = useState<ActivePreview | null>(null);
   const [showMapping, setShowMapping] = useState(false);
@@ -128,7 +143,10 @@ export function ImportView() {
     null,
   );
   const [undoBanner, setUndoBanner] = useState<string | null>(null);
-  const [showStructureText, setShowStructureText] = useState(false);
+  const [showStructureText, setShowStructureText] = usePersistentState(
+    "import.showStructureText",
+    false,
+  );
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "fallback">(
     "idle",
   );

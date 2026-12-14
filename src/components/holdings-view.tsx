@@ -22,6 +22,7 @@ import {
   getHoldingAcquisitionFxRate,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   AccountType,
   Holding,
@@ -169,15 +170,30 @@ export function HoldingsView() {
     upsertSymbolNote,
   } = usePortfolio();
 
-  const [sectionTab, setSectionTab] = useState<HoldingsSectionTab>("holdings");
-  const [groupMode, setGroupMode] = useState<GroupMode>("account");
-  const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
-  const [accountFilter, setAccountFilter] = useState<"ALL" | AccountType>(
+  const [sectionTab, setSectionTab] = usePersistentState<HoldingsSectionTab>(
+    "holdings.sectionTab",
+    "holdings",
+  );
+  const [groupMode, setGroupMode] = usePersistentState<GroupMode>(
+    "holdings.groupMode",
+    "account",
+  );
+  const [marketFilter, setMarketFilter] = usePersistentState<"ALL" | Market>(
+    "holdings.marketFilter",
     "ALL",
   );
-  const [query, setQuery] = useState("");
-  const [sortField, setSortField] = useState<SortField>("value");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [accountFilter, setAccountFilter] = usePersistentState<
+    "ALL" | AccountType
+  >("holdings.accountFilter", "ALL");
+  const [query, setQuery] = usePersistentState("holdings.query", "");
+  const [sortField, setSortField] = usePersistentState<SortField>(
+    "holdings.sortField",
+    "value",
+  );
+  const [sortDir, setSortDir] = usePersistentState<SortDir>(
+    "holdings.sortDir",
+    "desc",
+  );
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [editingAcqFxId, setEditingAcqFxId] = useState<string | null>(null);
   const [acqFxDraft, setAcqFxDraft] = useState("");

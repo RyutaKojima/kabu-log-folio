@@ -23,6 +23,7 @@ import {
   selectAutoFetchTargets,
 } from "@/lib/dividend-cache";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   AccountType,
   AutoDividendInfoItem,
@@ -142,12 +143,27 @@ export function DividendsView() {
     deleteDividend,
   } = usePortfolio();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("forecast");
-  const [chartMode, setChartMode] = useState<ChartMode>("forecast");
-  const [taxMode, setTaxMode] = useState<TaxDisplayMode>("net");
-  const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
-  const [query, setQuery] = useState("");
-  const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
+  const [activeTab, setActiveTab] = usePersistentState<ActiveTab>(
+    "dividends.activeTab",
+    "forecast",
+  );
+  const [chartMode, setChartMode] = usePersistentState<ChartMode>(
+    "dividends.chartMode",
+    "forecast",
+  );
+  const [taxMode, setTaxMode] = usePersistentState<TaxDisplayMode>(
+    "dividends.taxMode",
+    "net",
+  );
+  const [selectedMonth, setSelectedMonth] = usePersistentState<number | null>(
+    "dividends.selectedMonth",
+    null,
+  );
+  const [query, setQuery] = usePersistentState("dividends.query", "");
+  const [marketFilter, setMarketFilter] = usePersistentState<"ALL" | Market>(
+    "dividends.marketFilter",
+    "ALL",
+  );
 
   // Mutual fund (FUND) inclusion scope: applies to KPIs, monthly chart, forecast list and history
   const includeFunds = dividendIncludeFunds;
@@ -181,7 +197,8 @@ export function DividendsView() {
     return Array.from(years).sort((a, b) => b.localeCompare(a));
   }, [scopedDividends]);
 
-  const [selectedYear, setSelectedYear] = useState<string>(
+  const [selectedYear, setSelectedYear] = usePersistentState<string>(
+    "dividends.selectedYear",
     () => availableYears[0] ?? "ALL",
   );
 

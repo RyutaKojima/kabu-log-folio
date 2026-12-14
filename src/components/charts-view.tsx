@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -19,6 +19,7 @@ import {
   getHoldingAcquisitionFxRate,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import type { Currency, Holding, Market, Trade } from "@/lib/types";
 import { StockPriceChart } from "./stock-price-chart";
 
@@ -54,8 +55,11 @@ export function ChartsView() {
     dataMode,
   } = usePortfolio();
 
-  const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
-  const [query, setQuery] = useState("");
+  const [marketFilter, setMarketFilter] = usePersistentState<"ALL" | Market>(
+    "charts.marketFilter",
+    "ALL",
+  );
+  const [query, setQuery] = usePersistentState("charts.query", "");
   const [highlightedTradeId, setHighlightedTradeId] = useState<string | null>(
     null,
   );
@@ -156,19 +160,34 @@ export function ChartsView() {
     });
   }, [holdings, trades, usdJpyRate]);
 
-  const [selectedKey, setSelectedKey] = useState<string>(() => {
-    if (initialSymbolParam) {
-      const upper = initialSymbolParam.toUpperCase();
-      const matched = symbolOptions.find(
-        (o) =>
-          o.key.toUpperCase() === upper ||
-          o.symbol.toUpperCase() === upper ||
-          o.name === initialSymbolParam,
-      );
-      if (matched) return matched.key;
-    }
-    return symbolOptions[0]?.key ?? "";
-  });
+  const [selectedKey, setSelectedKey] = usePersistentState<string>(
+    "charts.selectedKey",
+    () => {
+      if (initialSymbolParam) {
+        const upper = initialSymbolParam.toUpperCase();
+        const matched = symbolOptions.find(
+          (o) =>
+            o.key.toUpperCase() === upper ||
+            o.symbol.toUpperCase() === upper ||
+            o.name === initialSymbolParam,
+        );
+        if (matched) return matched.key;
+      }
+      return symbolOptions[0]?.key ?? "";
+    },
+  );
+
+  useEffect(() => {
+    if (!initialSymbolParam) return;
+    const upper = initialSymbolParam.toUpperCase();
+    const matched = symbolOptions.find(
+      (option) =>
+        option.key.toUpperCase() === upper ||
+        option.symbol.toUpperCase() === upper ||
+        option.name === initialSymbolParam,
+    );
+    if (matched) setSelectedKey(matched.key);
+  }, [initialSymbolParam, setSelectedKey, symbolOptions]);
 
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
