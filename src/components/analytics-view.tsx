@@ -22,6 +22,7 @@ import {
   isNisaAccount,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   BenchmarkId,
   Holding,
@@ -314,15 +315,20 @@ export function AnalyticsView() {
   } = usePortfolio();
 
   // --- Section 1 (②): Asset Trend & Index Comparison state ---
-  const [range, setRange] = useState<PortfolioHistoryRange>("1y");
+  const [range, setRange] = usePersistentState<PortfolioHistoryRange>(
+    "analytics.range",
+    "1y",
+  );
   const [sourceMode, setSourceMode] =
-    useState<HistoryDataSourceMode>("hybrid");
+    usePersistentState<HistoryDataSourceMode>("analytics.sourceMode", "hybrid");
   const [chartMetric, setChartMetric] =
-    useState<HistoryChartMetric>("return_pct");
-  const [activeBenchmarks, setActiveBenchmarks] = useState<BenchmarkId[]>([
-    "SP500",
-    "NIKKEI225",
-  ]);
+    usePersistentState<HistoryChartMetric>(
+      "analytics.chartMetric",
+      "return_pct",
+    );
+  const [activeBenchmarks, setActiveBenchmarks] = usePersistentState<
+    BenchmarkId[]
+  >("analytics.activeBenchmarks", ["SP500", "NIKKEI225"]);
   const [historyApiData, setHistoryApiData] =
     useState<PortfolioHistoryApiResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -706,15 +712,17 @@ export function AnalyticsView() {
       .sort((a, b) => b.year.localeCompare(a.year));
   }, [trades, dividends, usdJpyRate]);
 
-  const [taxSimYear, setTaxSimYear] = useState<string>(() =>
-    String(currentCalendarYear),
+  const [taxSimYear, setTaxSimYear] = usePersistentState<string>(
+    "analytics.taxSimYear",
+    () => String(currentCalendarYear),
   );
-  const [includeTaxableDividends, setIncludeTaxableDividends] = useState(true);
+  const [includeTaxableDividends, setIncludeTaxableDividends] =
+    usePersistentState("analytics.includeTaxableDividends", true);
   const [customTaxableGainOverride, setCustomTaxableGainOverride] =
-    useState("");
-  const [selectedHarvestMap, setSelectedHarvestMap] = useState<
+    usePersistentState("analytics.customTaxableGainOverride", "");
+  const [selectedHarvestMap, setSelectedHarvestMap] = usePersistentState<
     Record<string, { checked: boolean; quantity: number }>
-  >({});
+  >("analytics.selectedHarvestMap", {});
 
   const lossCandidates = useMemo(() => {
     const taxableLosses: Array<{
