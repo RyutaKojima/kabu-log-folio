@@ -72,12 +72,14 @@ export const SAMPLE_SBI_TRADES_CSV = `約定履歴照会
 export const SAMPLE_SBI_DIVIDENDS_CSV = `配当金・分配金履歴
 照会期間,2026/01/01～2026/12/11
 
-入金日,商品,口座,銘柄,銘柄コード,受取通貨,数量,配当・分配金合計（税引前）,税額合計,受取金額（税引後）
-2026/12/11,株式,NISA(成長),三菱商事,8058,円,200,"10,000",0,"10,000"
-2026/12/09,株式,NISA(成長),三菱UFJフィナンシャル・グループ,8306,円,300,"9,600",0,"9,600"
-2026/12/04,株式,特定,任天堂,7974,円,100,"12,900","2,620","10,280"
-2026/11/28,株式,特定,トヨタ自動車,7203,円,400,"18,000","3,656","14,344"
-2026/09/30,米国株式,NISA(成長),Vanguard S&P 500 ETF,VOO,米ドル,10,"17.40","1.74","15.66"`;
+国内株式(現物)
+受渡日,口座,商品,銘柄名,数量,受取額(税引後・円)
+2026/12/11,NISA（成長投資枠）,株式,三菱商事,200,"10,000"
+2026/12/04,特定,株式,任天堂,100,"10,280"
+
+投資信託
+受渡日,口座,商品,銘柄名,数量,受取額(税引後・円)
+2026/11/28,NISA（成長投資枠）,投資信託,eMAXIS Slim 全世界株式,1000,"1,200"`;
 
 function toHalfWidth(str: string): string {
   return str
@@ -1674,6 +1676,7 @@ export function parseSbiDividendsCsv(
     const hasAmount = normalized.some(
       (h) =>
         h.includes("受取金額") ||
+        h.includes("受取額") ||
         h.includes("配当") ||
         h.includes("分配金") ||
         h.includes("入金額"),
@@ -1726,7 +1729,7 @@ export function parseSbiDividendsCsv(
           colTax = idx;
         } else if (
           colNet === -1 &&
-          (h.includes("税引後") || h.includes("受取金額") || h.includes("入金額"))
+          (h.includes("税引後") || h.includes("受取金額") || h.includes("受取額") || h.includes("入金額"))
         ) {
           colNet = idx;
         } else if (colFx === -1 && (h.includes("為替") || h.includes("レート"))) {
@@ -1762,6 +1765,7 @@ export function parseSbiDividendsCsv(
   let validCount = 0;
   let duplicateCount = 0;
   let errorCount = 0;
+  let sectionMarket: Market | undefined;
 
   for (let i = headerRowIndex + 1; i < matrix.length; i += 1) {
     const cols = matrix[i];
@@ -1769,6 +1773,24 @@ export function parseSbiDividendsCsv(
     if (nonEmpty.length === 0) continue;
 
     const firstCell = toHalfWidth(cols[0] ?? "").trim();
+    const repeatedHeaderTokens = cols.map(normalizeHeaderToken);
+    const isRepeatedHeader =
+      repeatedHeaderTokens.some((h) => h.includes("受渡日") || h.includes("入金日")) &&
+      repeatedHeaderTokens.some((h) => h.includes("受取額") || h.includes("受取金額")) &&
+      repeatedHeaderTokens.some((h) => h.includes("銘柄"));
+    if (isRepeatedHeader) continue;
+    if (firstCell.includes("投資信託")) {
+      sectionMarket = "FUND";
+      continue;
+    }
+    if (firstCell.includes("米国株式") || firstCell.includes("外国株式")) {
+      sectionMarket = "US";
+      continue;
+    }
+    if (firstCell.includes("国内株式") || firstCell.includes("株式")) {
+      sectionMarket = "JP";
+      continue;
+    }
     if (/^(合計|小計|総計|計)/.test(firstCell)) continue;
 
     const rawSummary = nonEmpty.slice(0, 5).join(" / ");
@@ -1794,7 +1816,10 @@ export function parseSbiDividendsCsv(
     const productStr = toHalfWidth(colProduct >= 0 ? (cols[colProduct] ?? "") : "");
     const currencyRaw = colCurrency >= 0 ? cols[colCurrency] : undefined;
     const isFund =
-      productStr.includes("投信") || productStr.includes("ファンド");
+      sectionMarket === "FUND" ||
+      productStr.includes("投信") ||
+      productStr.includes("投資信託") ||
+      productStr.includes("ファンド");
 
     let market: Market;
     let currency: Currency;
@@ -1806,6 +1831,7 @@ export function parseSbiDividendsCsv(
         extracted.symbol,
         productStr,
         currencyRaw,
+        sectionMarket,
       );
       market = detected.market;
       currency = detected.currency;
@@ -1949,7 +1975,8 @@ export function detectSbiCsvKind(text: string): CsvImportKind | null {
 
       if (
         hasAny(["入金日", "支払日", "受渡日"]) &&
-        hasAny(["配当", "分配金", "受取金額", "税引前", "税引後"])
+        hasAny(["配当", "分配金", "受取金額", "受取額", "税引前", "税引後"]) &&
+        hasAny(["銘柄", "銘柄名", "ファンド", "コード"])
       ) {
         dividendsScore += 8;
       }

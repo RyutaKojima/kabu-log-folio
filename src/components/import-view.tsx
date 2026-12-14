@@ -737,7 +737,7 @@ export function ImportView() {
             </li>
             <li>
               <strong className="text-ink">配当金・分配金履歴CSV:</strong>{" "}
-              「口座管理」→「取引履歴」→「配当金・分配金履歴」で期間を指定して照会 →{" "}
+              「My資産」→「配当金・分配金履歴」で期間を指定して照会 →{" "}
               <strong>「CSVダウンロード」</strong>
             </li>
           </ul>
