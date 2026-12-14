@@ -307,21 +307,35 @@ function detectMarketAndCurrency(
   const cleanSymbol = toHalfWidth(symbol).trim().toUpperCase();
   const cur = toHalfWidth(currencyRaw ?? "").toUpperCase();
   const mkt = toHalfWidth(marketRaw ?? "").toUpperCase();
-
-  if (isJpStockCode(cleanSymbol)) {
-    return { market: "JP", currency: "JPY" };
-  }
-
-  if (
-    cur.includes("USD") ||
-    cur.includes("ドル") ||
-    cur.includes("米ドル") ||
+  const isUsMarket =
     mkt.includes("NASDAQ") ||
     mkt.includes("NYSE") ||
     mkt.includes("AMEX") ||
     mkt.includes("US") ||
     mkt.includes("米国") ||
-    sectionMarket === "US" ||
+    sectionMarket === "US";
+
+  if (isJpStockCode(cleanSymbol)) {
+    return { market: "JP", currency: "JPY" };
+  }
+
+  if (cur.includes("USD") || cur.includes("ドル") || cur.includes("米ドル")) {
+    return { market: "US", currency: "USD" };
+  }
+
+  if (cur.includes("JPY") || cur.includes("円")) {
+    return {
+      market: isUsMarket
+        ? "US"
+        : sectionMarket === "FUND"
+          ? "FUND"
+          : "JP",
+      currency: "JPY",
+    };
+  }
+
+  if (
+    isUsMarket ||
     /^[A-Z]{1,5}(\.[A-Z])?$/.test(cleanSymbol)
   ) {
     return { market: "US", currency: "USD" };
@@ -1663,6 +1677,7 @@ export function parseSbiDividendsCsv(
   let colTax = -1;
   let colNet = -1;
   let colFx = -1;
+  let amountCurrency: Currency | undefined;
 
   for (let i = 0; i < matrix.length; i += 1) {
     const normalized = matrix[i].map(normalizeHeaderToken);
@@ -1736,6 +1751,13 @@ export function parseSbiDividendsCsv(
           colFx = idx;
         }
       });
+      const netAmountHeader =
+        colNet >= 0 ? normalized[colNet] : "";
+      if (netAmountHeader.includes("USD") || netAmountHeader.includes("米ドル")) {
+        amountCurrency = "USD";
+      } else if (netAmountHeader.includes("JPY") || netAmountHeader.includes("円")) {
+        amountCurrency = "JPY";
+      }
       break;
     }
   }
@@ -1814,7 +1836,8 @@ export function parseSbiDividendsCsv(
         : extractSymbolAndName(rawName ?? rawSymbol);
 
     const productStr = toHalfWidth(colProduct >= 0 ? (cols[colProduct] ?? "") : "");
-    const currencyRaw = colCurrency >= 0 ? cols[colCurrency] : undefined;
+    const currencyRaw =
+      colCurrency >= 0 ? cols[colCurrency] : amountCurrency;
     const isFund =
       sectionMarket === "FUND" ||
       productStr.includes("投信") ||
