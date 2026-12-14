@@ -1357,9 +1357,13 @@ export function parseSbiTradesCsv(
       const accountType = normalizeAccountType(
         idxAccount !== -1 ? cols[idxAccount] : undefined,
       );
-      const normalizedName = name.replace(/\s+/g, "").toUpperCase();
+      const normalizedName = toHalfWidth(name)
+        .replace(/\s+/g, "")
+        .toUpperCase();
       const matches = existingTrades.filter((trade) => {
-        const tradeName = trade.name.replace(/\s+/g, "").toUpperCase();
+        const tradeName = toHalfWidth(trade.name)
+          .replace(/\s+/g, "")
+          .toUpperCase();
         return (
           trade.tradeDate === tradeDate &&
           trade.side === "SELL" &&
