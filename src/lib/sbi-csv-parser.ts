@@ -96,6 +96,10 @@ function normalizeHeaderToken(str: string): string {
     .toLowerCase();
 }
 
+function normalizeTradeIdentity(value: string): string {
+  return toHalfWidth(value).replace(/\s+/g, "").toUpperCase();
+}
+
 const SBI_KEYWORDS = [
   "銘柄",
   "株式",
@@ -352,6 +356,13 @@ function extractSymbolAndName(
   const rawName = (separateNameCell ?? "").trim();
   const halfPrimary = toHalfWidth(rawPrimary).trim();
 
+  if (!halfPrimary && rawName) {
+    const nameCode = toHalfWidth(rawName).trim().toUpperCase();
+    if (isJpStockCode(nameCode)) {
+      return { symbol: nameCode, name: rawName };
+    }
+  }
+
   // Case 1: Separate name column is provided and primary is clearly a code/ticker
   if (rawName && halfPrimary) {
     const cleanCode = halfPrimary.toUpperCase();
@@ -383,7 +394,16 @@ function extractSymbolAndName(
     return { symbol: code, name: rawName || extractedName || code };
   }
 
-  // Case 4: Combined US format "AAPL Apple Inc." or "アップル / AAPL" or "アップル AAPL"
+  // Case 4: Combined "ＪＰＭＣ 3276" or "トヨタ自動車 7203"
+  const jpSuffix = halfPrimary.match(
+    /^(.+?)[\s:/-]+([0-9][0-9A-Za-z]{3})$/,
+  );
+  if (jpSuffix && isJpStockCode(jpSuffix[2].toUpperCase())) {
+    const code = jpSuffix[2].toUpperCase();
+    return { symbol: code, name: rawName || jpSuffix[1].trim() || code };
+  }
+
+  // Case 5: Combined US format "AAPL Apple Inc." or "アップル / AAPL" or "アップル AAPL"
   const usPrefix = halfPrimary.match(/^([A-Z]{1,5}(?:\.[A-Z])?)[\s/・:]+(.+)$/);
   if (usPrefix) {
     return {
@@ -402,7 +422,7 @@ function extractSymbolAndName(
     };
   }
 
-  // Case 5: Standalone code or ticker
+  // Case 6: Standalone code or ticker
   if (
     isJpStockCode(halfPrimary.toUpperCase()) ||
     /^[A-Z]{1,5}(\.[A-Z])?$/.test(halfPrimary.toUpperCase())
@@ -1235,7 +1255,12 @@ export function parseSbiTradesCsv(
   const headerIndex = matrix.findIndex(
     (cols) =>
       cols.some((c) => c.includes("約定日")) &&
-      cols.some((c) => c.includes("銘柄") || c.includes("ティッカー")),
+      cols.some(
+        (c) =>
+          c.includes("銘柄") ||
+          c.includes("証券コード") ||
+          c.includes("ティッカー"),
+      ),
   );
 
   if (headerIndex === -1) {
@@ -1265,6 +1290,7 @@ export function parseSbiTradesCsv(
   const idxSettlementDate = findColumnIndex(headers, ["国内受渡日", "受渡日"]);
   const idxSymbol = findColumnIndex(headers, [
     "銘柄コード",
+    "証券コード",
     "ティッカー",
     "コード",
     "銘柄名",
@@ -1315,9 +1341,10 @@ export function parseSbiTradesCsv(
     const marketRaw = idxMarket !== -1 ? (cols[idxMarket] ?? "").trim() : "";
 
     const isMutualFundTrade =
-      sideRaw.includes("投信") ||
-      sideRaw.includes("ファンド") ||
-      (!primaryCell?.trim() && !marketRaw && Boolean(nameCell?.trim()));
+      !isRealizedPnlFormat &&
+      (sideRaw.includes("投信") ||
+        sideRaw.includes("ファンド") ||
+        (!primaryCell?.trim() && !marketRaw && Boolean(nameCell?.trim())));
 
     const extracted = isMutualFundTrade
       ? {
@@ -1330,6 +1357,8 @@ export function parseSbiTradesCsv(
     const side = normalizeTradeSide(sideRaw);
     const quantity = parseNumber(cols[idxQty]);
     const price = parseNumber(cols[idxPrice]);
+    const rawSettlement =
+      idxSettlement !== -1 ? parseNumber(cols[idxSettlement]) : null;
 
     const rawSummary = `${cols[idxDate] ?? ""} / ${symbol === "投信" ? name : symbol || name || "不明"} / ${sideRaw}`;
 
@@ -1357,25 +1386,98 @@ export function parseSbiTradesCsv(
       const accountType = normalizeAccountType(
         idxAccount !== -1 ? cols[idxAccount] : undefined,
       );
-      const normalizedName = toHalfWidth(name)
-        .replace(/\s+/g, "")
-        .toUpperCase();
-      const matches = existingTrades.filter((trade) => {
-        const tradeName = toHalfWidth(trade.name)
-          .replace(/\s+/g, "")
-          .toUpperCase();
+      const normalizedName = normalizeTradeIdentity(name);
+      const normalizedCode =
+        symbol && symbol !== "投信"
+          ? normalizeTradeIdentity(symbol)
+          : "";
+      const settlementAmountJpy =
+        rawSettlement === null ? null : Math.abs(Math.round(rawSettlement));
+      const candidates = existingTrades.filter((trade) => {
+        const tradeName = normalizeTradeIdentity(trade.name);
+        const tradeCode = normalizeTradeIdentity(trade.symbol);
+        const nameMatches =
+          tradeName === normalizedName ||
+          tradeName.includes(normalizedName) ||
+          normalizedName.includes(tradeName);
+        const codeMatches =
+          isJpStockCode(normalizedCode) && tradeCode === normalizedCode;
         return (
           trade.tradeDate === tradeDate &&
           trade.side === "SELL" &&
           trade.market === "JP" &&
           trade.accountType === accountType &&
           trade.quantity === quantity &&
-          trade.price === price &&
-          (tradeName === normalizedName ||
-            tradeName.includes(normalizedName) ||
-            normalizedName.includes(tradeName))
+          (nameMatches || codeMatches)
         );
       });
+      const scoredCandidates = candidates.map((trade) => ({
+        trade,
+        score:
+          Number(trade.price === price) +
+          Number(
+            settlementAmountJpy !== null &&
+              trade.settlementAmountJpy === settlementAmountJpy,
+          ),
+      }));
+      const bestScore = Math.max(
+        0,
+        ...scoredCandidates.map((candidate) => candidate.score),
+      );
+      const matches =
+        bestScore === 0
+          ? []
+          : scoredCandidates
+              .filter((candidate) => candidate.score === bestScore)
+              .map((candidate) => candidate.trade);
+
+      const csvMatchDetails = `CSV値: 日付=${tradeDate}, 銘柄名=${name}, 証券コード=${isJpStockCode(normalizedCode) ? normalizedCode : "なし"}, 口座=${accountType}, 数量=${quantity}, 単価=${price}, 決済額=${settlementAmountJpy ?? "不明"}`;
+      const diagnosticCandidates = existingTrades
+        .filter((trade) => trade.market === "JP" && trade.side === "SELL")
+        .map((trade) => {
+          const tradeName = normalizeTradeIdentity(trade.name);
+          const tradeCode = normalizeTradeIdentity(trade.symbol);
+          const nameMatches =
+            tradeName === normalizedName ||
+            tradeName.includes(normalizedName) ||
+            normalizedName.includes(tradeName);
+          const codeMatches =
+            isJpStockCode(normalizedCode) && tradeCode === normalizedCode;
+          const dateMatches = trade.tradeDate === tradeDate;
+          const identityMatches = nameMatches || codeMatches;
+          const accountMatches = trade.accountType === accountType;
+          const quantityMatches = trade.quantity === quantity;
+          const settlementMatches =
+            settlementAmountJpy !== null &&
+            trade.settlementAmountJpy === settlementAmountJpy;
+          const score =
+            Number(dateMatches) * 8 +
+            Number(identityMatches) * 8 +
+            Number(accountMatches) * 4 +
+            Number(quantityMatches) * 4 +
+            Number(trade.price === price) * 2 +
+            Number(settlementMatches) * 2;
+          const differences = [
+            !dateMatches ? "日付" : "",
+            !identityMatches ? "銘柄名/コード" : "",
+            !accountMatches ? "口座" : "",
+            !quantityMatches ? "数量" : "",
+            trade.price !== price ? "単価" : "",
+            settlementAmountJpy !== null && !settlementMatches
+              ? "決済額"
+              : "",
+          ].filter(Boolean);
+          return { trade, score, differences, dateMatches, identityMatches };
+        })
+        .filter((candidate) => candidate.dateMatches || candidate.identityMatches)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+      const candidateDetails = diagnosticCandidates
+        .map(
+          ({ trade, differences }) =>
+            `${trade.tradeDate} ${trade.name}(${trade.symbol}) / 口座=${trade.accountType} / 数量=${trade.quantity} / 単価=${trade.price} / 決済額=${trade.settlementAmountJpy} / 不一致=${differences.join("・") || "なし"}`,
+        )
+        .join(" | ");
 
       if (matches.length !== 1) {
         parsedRows.push({
@@ -1383,8 +1485,14 @@ export function parseSbiTradesCsv(
           status: "error",
           reason:
             matches.length === 0
-              ? "一致する既存の国内株式売却記録がありません。約定履歴CSVを先に取り込んでください。"
-              : "一致する既存の売却記録が複数あります。誤更新を避けるためスキップしました。",
+              ? `一致する既存の国内株式売却記録がありません。${csvMatchDetails}。候補: ${candidateDetails || "同じ日付または銘柄名/コードの売却記録なし"}`
+              : `一致する既存の売却記録が複数あります。誤更新を避けるためスキップしました。${csvMatchDetails}。候補: ${matches
+                  .slice(0, 3)
+                  .map(
+                    (trade) =>
+                      `${trade.tradeDate} ${trade.name}(${trade.symbol}) / 口座=${trade.accountType} / 数量=${trade.quantity} / 単価=${trade.price} / 決済額=${trade.settlementAmountJpy}`,
+                  )
+                  .join(" | ")}`,
           rawSummary,
         });
         continue;
@@ -1394,7 +1502,10 @@ export function parseSbiTradesCsv(
       parsedRows.push({
         rowNumber,
         status: "valid",
-        note: `既存の売却記録「${matchedTrade.name}」に実現損益を反映します`,
+        note:
+          matchedTrade.price !== price
+            ? `単価に端数差がありますが、決済額が一致する既存記録「${matchedTrade.name}」に実現損益を反映します`
+            : `既存の売却記録「${matchedTrade.name}」に実現損益を反映します`,
         data: {
           ...matchedTrade,
           realizedPnlJpy: Math.round(realizedPnlJpy),
@@ -1444,8 +1555,6 @@ export function parseSbiTradesCsv(
         ? (idxFx !== -1 ? parseNumber(cols[idxFx]) : null) ?? usdJpyRate
         : undefined;
 
-    const rawSettlement =
-      idxSettlement !== -1 ? parseNumber(cols[idxSettlement]) : null;
     const isJpySettlement =
       currency === "JPY" ||
       (currencyRaw ?? "").includes("円") ||
