@@ -1361,6 +1361,7 @@ export function HoldingsView() {
             holdings={holdings}
             trades={trades}
             dividends={dividends}
+            dividendForecasts={dividendForecasts}
             usdJpyRate={usdJpyRate}
             derivedFxMap={derivedFxMap}
             totalCostJpy={portfolioTotals.totalCostJpy}
