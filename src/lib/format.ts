@@ -405,4 +405,5 @@ export const TRADE_TAG_PRESETS: string[] = [
   "損切り",
   "リバランス",
   "長期保有",
+  "優待",
 ];
