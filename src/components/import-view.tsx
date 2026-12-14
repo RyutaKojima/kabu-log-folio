@@ -1158,6 +1158,7 @@ export function ImportView() {
                       <th className="px-3 py-2.5">銘柄 / 口座</th>
                       <th className="px-3 py-2.5 text-right">数量 × 単価</th>
                       <th className="px-3 py-2.5 text-right">受渡金額(円)</th>
+                      <th className="px-3 py-2.5 text-right">実現損益(円)</th>
                     </>
                   ) : preview.kind === "SBI_DIVIDENDS" ? (
                     <>
@@ -1198,6 +1199,11 @@ export function ImportView() {
                           {row.reason && (
                             <div className="mt-0.5 text-[11px] text-ink-muted">
                               {row.reason}
+                            </div>
+                          )}
+                          {row.note && (
+                            <div className="mt-0.5 text-[11px] text-ink-muted">
+                              {row.note}
                             </div>
                           )}
                         </td>
@@ -1244,9 +1250,14 @@ export function ImportView() {
                             <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
                               {formatJpy(row.data.settlementAmountJpy)}
                             </td>
+                            <td className="tabular-nums whitespace-nowrap px-3 py-2.5 text-right font-semibold text-ink">
+                              {typeof row.data.realizedPnlJpy === "number"
+                                ? formatJpy(row.data.realizedPnlJpy)
+                                : "—"}
+                            </td>
                           </>
                         ) : (
-                          <td colSpan={5} className="px-3 py-2.5 text-loss">
+                          <td colSpan={6} className="px-3 py-2.5 text-loss">
                             {row.rawSummary}
                           </td>
                         )}
