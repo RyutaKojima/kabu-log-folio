@@ -1258,6 +1258,7 @@ export function parseSbiTradesCsv(
       cols.some(
         (c) =>
           c.includes("銘柄") ||
+          c.includes("ファンド名") ||
           c.includes("証券コード") ||
           c.includes("ティッカー"),
       ),
@@ -1295,8 +1296,14 @@ export function parseSbiTradesCsv(
     "コード",
     "銘柄名",
     "銘柄",
+    "ファンド名",
   ]);
-  const idxName = findColumnIndex(headers, ["銘柄名称", "銘柄名", "銘柄"]);
+  const idxName = findColumnIndex(headers, [
+    "銘柄名称",
+    "銘柄名",
+    "銘柄",
+    "ファンド名",
+  ]);
   const idxMarket = findColumnIndex(headers, ["市場"]);
   const idxSide = findColumnIndex(headers, ["取引", "売買区分", "売買"]);
   const idxAccount = findColumnIndex(headers, [
@@ -1306,7 +1313,12 @@ export function parseSbiTradesCsv(
     "口座",
   ]);
   const idxQty = findColumnIndex(headers, ["約定数量", "数量", "株数", "口数"]);
-  const idxPrice = findColumnIndex(headers, ["約定単価", "単価", "基準価額"]);
+  const idxPrice = findColumnIndex(headers, [
+    "約定単価",
+    "解約額単価",
+    "単価",
+    "基準価額",
+  ]);
   const idxFee = findColumnIndex(headers, ["手数料/諸経費等", "手数料"]);
   const idxTax = findColumnIndex(headers, ["税額", "税金"]);
   const idxSettlement = findColumnIndex(headers, [
@@ -1324,6 +1336,9 @@ export function parseSbiTradesCsv(
   const idxCurrency = findColumnIndex(headers, ["通貨"]);
   const idxFx = findColumnIndex(headers, ["為替レート", "為替"]);
   const isRealizedPnlFormat = idxRealizedPnl !== -1;
+  const isRealizedPnlFundFormat =
+    isRealizedPnlFormat &&
+    headers.some((header) => normalizeHeaderToken(header).includes("ファンド名"));
 
   const parsedRows: ParsedCsvRow<Trade>[] = [];
 
@@ -1346,12 +1361,13 @@ export function parseSbiTradesCsv(
         sideRaw.includes("ファンド") ||
         (!primaryCell?.trim() && !marketRaw && Boolean(nameCell?.trim())));
 
-    const extracted = isMutualFundTrade
-      ? {
+    const extracted =
+      isRealizedPnlFundFormat || isMutualFundTrade
+        ? {
           symbol: "投信",
           name: (nameCell ?? primaryCell ?? "").trim(),
         }
-      : extractSymbolAndName(primaryCell, nameCell);
+        : extractSymbolAndName(primaryCell, nameCell);
 
     const { symbol, name } = extracted;
     const side = normalizeTradeSide(sideRaw);
@@ -1393,6 +1409,7 @@ export function parseSbiTradesCsv(
           : "";
       const settlementAmountJpy =
         rawSettlement === null ? null : Math.abs(Math.round(rawSettlement));
+      const expectedMarket = isRealizedPnlFundFormat ? "FUND" : "JP";
       const candidates = existingTrades.filter((trade) => {
         const tradeName = normalizeTradeIdentity(trade.name);
         const tradeCode = normalizeTradeIdentity(trade.symbol);
@@ -1405,7 +1422,7 @@ export function parseSbiTradesCsv(
         return (
           trade.tradeDate === tradeDate &&
           trade.side === "SELL" &&
-          trade.market === "JP" &&
+          trade.market === expectedMarket &&
           trade.accountType === accountType &&
           trade.quantity === quantity &&
           (nameMatches || codeMatches)
@@ -1433,7 +1450,10 @@ export function parseSbiTradesCsv(
 
       const csvMatchDetails = `CSV値: 日付=${tradeDate}, 銘柄名=${name}, 証券コード=${isJpStockCode(normalizedCode) ? normalizedCode : "なし"}, 口座=${accountType}, 数量=${quantity}, 単価=${price}, 決済額=${settlementAmountJpy ?? "不明"}`;
       const diagnosticCandidates = existingTrades
-        .filter((trade) => trade.market === "JP" && trade.side === "SELL")
+        .filter(
+          (trade) =>
+            trade.market === expectedMarket && trade.side === "SELL",
+        )
         .map((trade) => {
           const tradeName = normalizeTradeIdentity(trade.name);
           const tradeCode = normalizeTradeIdentity(trade.symbol);
@@ -1485,7 +1505,7 @@ export function parseSbiTradesCsv(
           status: "error",
           reason:
             matches.length === 0
-              ? `一致する既存の国内株式売却記録がありません。${csvMatchDetails}。候補: ${candidateDetails || "同じ日付または銘柄名/コードの売却記録なし"}`
+              ? `一致する既存の売却記録がありません。${csvMatchDetails}。候補: ${candidateDetails || "同じ日付または銘柄名/コードの売却記録なし"}`
               : `一致する既存の売却記録が複数あります。誤更新を避けるためスキップしました。${csvMatchDetails}。候補: ${matches
                   .slice(0, 3)
                   .map(
