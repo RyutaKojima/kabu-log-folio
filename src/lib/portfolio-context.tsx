@@ -862,7 +862,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       const isFromSample = current.dataMode === "sample";
       const undo = createUndoSnapshot(current, historyItem);
       const baseTrades = isFromSample ? [] : current.trades;
-      const mergedTrades = [...newTrades, ...baseTrades].sort((a, b) =>
+      const tradesById = new Map(baseTrades.map((trade) => [trade.id, trade]));
+      newTrades.forEach((trade) => tradesById.set(trade.id, trade));
+      const mergedTrades = [...tradesById.values()].sort((a, b) =>
         b.tradeDate.localeCompare(a.tradeDate),
       );
       writeClientState({

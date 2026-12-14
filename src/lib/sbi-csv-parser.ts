@@ -1286,9 +1286,18 @@ export function parseSbiTradesCsv(
   const idxSettlement = findColumnIndex(headers, [
     "受渡金額/決済損益",
     "受渡金額",
+    "売却/決済額",
+    "売却決済額",
+    "決済額",
+    "売却額",
+  ]);
+  const idxRealizedPnl = findColumnIndex(headers, [
+    "実現損益税引前円",
+    "実現損益",
   ]);
   const idxCurrency = findColumnIndex(headers, ["通貨"]);
   const idxFx = findColumnIndex(headers, ["為替レート", "為替"]);
+  const isRealizedPnlFormat = idxRealizedPnl !== -1;
 
   const parsedRows: ParsedCsvRow<Trade>[] = [];
 
@@ -1323,6 +1332,73 @@ export function parseSbiTradesCsv(
     const price = parseNumber(cols[idxPrice]);
 
     const rawSummary = `${cols[idxDate] ?? ""} / ${symbol === "投信" ? name : symbol || name || "不明"} / ${sideRaw}`;
+
+    if (isRealizedPnlFormat) {
+      const realizedPnlJpy = parseNumber(cols[idxRealizedPnl]);
+      if (
+        !tradeDate ||
+        !name ||
+        side !== "SELL" ||
+        quantity === null ||
+        quantity <= 0 ||
+        price === null ||
+        price < 0 ||
+        realizedPnlJpy === null
+      ) {
+        parsedRows.push({
+          rowNumber,
+          status: "error",
+          reason: "必須項目（約定日・銘柄名・売却・数量・単価・実現損益）の形式が不正です",
+          rawSummary,
+        });
+        continue;
+      }
+
+      const accountType = normalizeAccountType(
+        idxAccount !== -1 ? cols[idxAccount] : undefined,
+      );
+      const normalizedName = name.replace(/\s+/g, "").toUpperCase();
+      const matches = existingTrades.filter((trade) => {
+        const tradeName = trade.name.replace(/\s+/g, "").toUpperCase();
+        return (
+          trade.tradeDate === tradeDate &&
+          trade.side === "SELL" &&
+          trade.market === "JP" &&
+          trade.accountType === accountType &&
+          trade.quantity === quantity &&
+          trade.price === price &&
+          (tradeName === normalizedName ||
+            tradeName.includes(normalizedName) ||
+            normalizedName.includes(tradeName))
+        );
+      });
+
+      if (matches.length !== 1) {
+        parsedRows.push({
+          rowNumber,
+          status: "error",
+          reason:
+            matches.length === 0
+              ? "一致する既存の国内株式売却記録がありません。約定履歴CSVを先に取り込んでください。"
+              : "一致する既存の売却記録が複数あります。誤更新を避けるためスキップしました。",
+          rawSummary,
+        });
+        continue;
+      }
+
+      const matchedTrade = matches[0];
+      parsedRows.push({
+        rowNumber,
+        status: "valid",
+        note: `既存の売却記録「${matchedTrade.name}」に実現損益を反映します`,
+        data: {
+          ...matchedTrade,
+          realizedPnlJpy: Math.round(realizedPnlJpy),
+        },
+        rawSummary,
+      });
+      continue;
+    }
 
     if (
       !tradeDate ||
@@ -2005,7 +2081,10 @@ export function detectSbiCsvKind(text: string): CsvImportKind | null {
       }
       if (
         hasAny(["約定日", "国内約定日", "現地約定日"]) &&
-        hasAny(["約定数量", "約定単価", "受渡金額", "取引"])
+        hasAny(["約定数量", "数量"]) &&
+        hasAny(["約定単価", "単価"]) &&
+        hasAny(["受渡金額", "売却/決済額", "売却決済額", "実現損益"]) &&
+        hasAny(["取引"])
       ) {
         tradesScore += 8;
       }
