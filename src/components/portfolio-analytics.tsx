@@ -5,13 +5,26 @@ import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
   evaluateHolding,
+  estimateHoldingDividend,
   formatJpyMasked,
   formatPercent,
+  getDividendSymbolKey,
   getHoldingAcquisitionFxRate,
 } from "@/lib/format";
-import type { DividendRecord, Holding, Trade } from "@/lib/types";
+import type {
+  DividendForecast,
+  DividendRecord,
+  Holding,
+  Trade,
+} from "@/lib/types";
 
-type AllocationTab = "market" | "account" | "currency" | "sector";
+type AllocationTab =
+  | "market"
+  | "account"
+  | "currency"
+  | "sector"
+  | "symbol"
+  | "yield";
 
 interface AllocationSlice {
   key: string;
@@ -37,6 +50,7 @@ interface PortfolioAnalyticsProps {
   holdings: Holding[];
   trades: Trade[];
   dividends: DividendRecord[];
+  dividendForecasts: Record<string, DividendForecast>;
   usdJpyRate: number;
   derivedFxMap: Map<string, number>;
   totalCostJpy: number;
@@ -53,12 +67,15 @@ const TAB_LABELS: { id: AllocationTab; label: string }[] = [
   { id: "account", label: "口座区分" },
   { id: "currency", label: "通貨" },
   { id: "sector", label: "セクター" },
+  { id: "symbol", label: "個別" },
+  { id: "yield", label: "利回り" },
 ];
 
 export function PortfolioAnalytics({
   holdings,
   trades,
   dividends,
+  dividendForecasts,
   usdJpyRate,
   derivedFxMap,
   totalCostJpy,
@@ -72,6 +89,7 @@ export function PortfolioAnalytics({
   const [activeTab, setActiveTab] = useState<AllocationTab>("market");
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [symbolThreshold, setSymbolThreshold] = useState(5);
 
   const totalReturnStats = useMemo(() => {
     let realizedPnlJpy = 0;
@@ -132,10 +150,34 @@ export function PortfolioAnalytics({
       } else if (activeTab === "currency") {
         key = h.currency;
         label = h.currency === "USD" ? "米ドル (USD)" : "日本円 (JPY)";
-      } else {
+      } else if (activeTab === "sector") {
         const rawSector = h.sector?.trim();
         key = rawSector || "未分類";
         label = rawSector || "未分類";
+      } else if (activeTab === "symbol") {
+        key = getDividendSymbolKey(h);
+        label = h.name || h.symbol;
+      } else {
+        const forecast =
+          dividendForecasts[getDividendSymbolKey(h)];
+        const yieldRatio =
+          forecast && forecast.annualDividendPerShare > 0
+            ? estimateHoldingDividend(
+                h,
+                forecast.annualDividendPerShare,
+                usdJpyRate,
+              ).yieldOnMarketNet
+            : null;
+
+        if (yieldRatio === null || yieldRatio <= 0) {
+          key = "__NO_YIELD__";
+          label = "利回り未設定";
+        } else {
+          const yieldPercent = yieldRatio * 100;
+          const bandStart = Math.floor(yieldPercent);
+          key = `${bandStart}`;
+          label = `${bandStart}–${bandStart + 1}%未満`;
+        }
       }
 
       const prev = buckets.get(key);
@@ -161,7 +203,26 @@ export function PortfolioAnalytics({
     // Cap to 7 primary slices + "その他" when sector list is long
     const MAX_PRIMARY = 7;
     const grouped =
-      sorted.length > MAX_PRIMARY + 1
+      activeTab === "symbol"
+        ? [
+            ...sorted.filter(
+              (item) => item.valueJpy / total * 100 >= symbolThreshold,
+            ),
+            sorted
+              .filter(
+                (item) => item.valueJpy / total * 100 < symbolThreshold,
+              )
+              .reduce(
+                (acc, item) => ({
+                  key: "__OTHER__",
+                  label: "その他",
+                  valueJpy: acc.valueJpy + item.valueJpy,
+                  count: acc.count + item.count,
+                }),
+                { key: "__OTHER__", label: "その他", valueJpy: 0, count: 0 },
+              ),
+          ].filter((item) => item.valueJpy > 0)
+        : sorted.length > MAX_PRIMARY + 1
         ? [
             ...sorted.slice(0, MAX_PRIMARY),
             sorted.slice(MAX_PRIMARY).reduce(
@@ -181,7 +242,14 @@ export function PortfolioAnalytics({
       ratio: item.valueJpy / total,
       color: SLICE_PALETTE[idx % SLICE_PALETTE.length],
     }));
-  }, [holdings, usdJpyRate, derivedFxMap, activeTab]);
+  }, [
+    holdings,
+    usdJpyRate,
+    derivedFxMap,
+    activeTab,
+    dividendForecasts,
+    symbolThreshold,
+  ]);
 
   const activeSlice = useMemo(() => {
     if (!hoveredKey) return null;
@@ -432,6 +500,23 @@ export function PortfolioAnalytics({
                         : `未分類(${unclassifiedSectorCount}件)を自動補完`}
                     </button>
                   )}
+                {activeTab === "symbol" && (
+                  <label className="flex items-center gap-1 text-[10px] text-ink-muted">
+                    未満をその他:
+                    <select
+                      value={symbolThreshold}
+                      onChange={(event) =>
+                        setSymbolThreshold(Number(event.target.value))
+                      }
+                      className="rounded-md border border-hairline bg-card px-1.5 py-1 text-[10px] text-ink"
+                      aria-label="個別銘柄のその他集約閾値"
+                    >
+                      <option value={3}>3%</option>
+                      <option value={5}>5%</option>
+                      <option value={10}>10%</option>
+                    </select>
+                  </label>
+                )}
               </div>
               <div className="inline-flex rounded-lg border border-hairline bg-card p-0.5">
                 {TAB_LABELS.map((tab) => (
