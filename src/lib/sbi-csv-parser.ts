@@ -302,6 +302,20 @@ function isJpStockCode(code: string): boolean {
   return /^[0-9][0-9A-Z]{3}$/.test(code);
 }
 
+function findJpStockCode(value: string): string | null {
+  const normalized = toHalfWidth(value).toUpperCase();
+  const match = normalized.match(/(?:^|[^0-9A-Z])([0-9][0-9A-Z]{3})(?=$|[^0-9A-Z])/);
+  return match && isJpStockCode(match[1]) ? match[1] : null;
+}
+
+function stripJpStockCode(value: string): string {
+  return toHalfWidth(value)
+    .replace(/(?<![0-9A-Z])[0-9][0-9A-Z]{3}(?![0-9A-Z])/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[\s:/()-]+|[\s:/()-]+$/g, "");
+}
+
 function detectMarketAndCurrency(
   symbol: string,
   marketRaw: string | undefined,
@@ -355,6 +369,17 @@ function extractSymbolAndName(
   const rawPrimary = (primaryCell ?? "").trim();
   const rawName = (separateNameCell ?? "").trim();
   const halfPrimary = toHalfWidth(rawPrimary).trim();
+
+  const primaryJpCode = findJpStockCode(rawPrimary);
+  const nameJpCode = findJpStockCode(rawName);
+  const jpCode = primaryJpCode ?? nameJpCode;
+  if (jpCode) {
+    const companyName =
+      [rawName, rawPrimary]
+        .map(stripJpStockCode)
+        .find((candidate) => candidate !== "") ?? jpCode;
+    return { symbol: jpCode, name: companyName };
+  }
 
   if (!halfPrimary && rawName) {
     const nameCode = toHalfWidth(rawName).trim().toUpperCase();
