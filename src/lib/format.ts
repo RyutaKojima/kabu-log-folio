@@ -256,7 +256,20 @@ export function getDividendSymbolKey(
   if (item.market === "FUND") {
     return item.name.trim().replace(/\s+/g, " ");
   }
-  return item.symbol.trim().toUpperCase();
+  const symbol = item.symbol.trim().normalize("NFKC").toUpperCase();
+  if (item.market !== "JP") {
+    return symbol;
+  }
+
+  const codePattern = /(?:^|[^0-9A-Z])([0-9][0-9A-Z]{3})(?=$|[^0-9A-Z])/;
+  const symbolCode = symbol.match(codePattern)?.[1];
+  if (symbolCode) return symbolCode;
+
+  const nameCode = item.name
+    .normalize("NFKC")
+    .toUpperCase()
+    .match(codePattern)?.[1];
+  return nameCode ?? symbol;
 }
 
 export function isNisaAccount(accountType: AccountType): boolean {
