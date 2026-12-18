@@ -32,6 +32,7 @@ import type {
   SimpleClosePoint,
   Trade,
 } from "@/lib/types";
+import { TradePerformanceCard } from "./trade-performance-card";
 
 const CLIENT_BOOT_YEAR =
   typeof window !== "undefined" ? new Date().getFullYear() : 2026;
@@ -992,6 +993,12 @@ export function AnalyticsView() {
             className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
           >
             年次損益・損出し
+          </a>
+          <a
+            href="#section-trade-stats"
+            className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
+          >
+            トレード成績・タグ
           </a>
         </div>
       </div>
@@ -2063,6 +2070,11 @@ export function AnalyticsView() {
           </p>
         </div>
       </section>
+
+      {/* SECTION 4: Trade Win Rate, Profit Factor & Strategy Tag Analytics */}
+      <div id="section-trade-stats">
+        <TradePerformanceCard trades={trades} privacyMode={privacyMode} />
+      </div>
     </div>
   );
 }

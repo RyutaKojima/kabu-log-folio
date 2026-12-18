@@ -158,6 +158,7 @@ export function HoldingsView() {
     symbolNotes,
     watchlist,
     usdJpyRate,
+    usdJpyPrevClose,
     lastQuotesUpdatedAt,
     privacyMode,
     dataMode,
@@ -197,6 +198,7 @@ export function HoldingsView() {
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [editingAcqFxId, setEditingAcqFxId] = useState<string | null>(null);
   const [acqFxDraft, setAcqFxDraft] = useState("");
+  const [alertsDismissed, setAlertsDismissed] = useState(false);
 
   // B1 & #8: Live Quotes & Sector Auto-fill state
   const [isUpdatingQuotes, setIsUpdatingQuotes] = useState(false);
@@ -254,7 +256,11 @@ export function HoldingsView() {
         usdJpyRate,
         acqFxInfo?.rate,
       );
-      const dayChange = evaluateHoldingDayChange(holding, usdJpyRate);
+      const dayChange = evaluateHoldingDayChange(
+        holding,
+        usdJpyRate,
+        usdJpyPrevClose,
+      );
       const key = getDividendSymbolKey(holding);
       const forecast = dividendForecasts[key];
       const divEst =
@@ -263,6 +269,7 @@ export function HoldingsView() {
               holding,
               forecast.annualDividendPerShare,
               usdJpyRate,
+              acqFxInfo?.rate,
             )
           : null;
       return {
@@ -280,7 +287,7 @@ export function HoldingsView() {
       ...item,
       weight: grandTotal > 0 ? item.marketValueJpy / grandTotal : 0,
     }));
-  }, [holdings, derivedFxMap, usdJpyRate, dividendForecasts]);
+  }, [holdings, derivedFxMap, usdJpyRate, usdJpyPrevClose, dividendForecasts]);
 
   const portfolioTotals = useMemo(() => {
     let totalValueJpy = 0;
@@ -288,6 +295,9 @@ export function HoldingsView() {
     let totalPricePnlJpy = 0;
     let totalFxPnlJpy = 0;
     let totalDayPnlJpy = 0;
+    let totalPriceDayPnlJpy = 0;
+    let totalFxDayPnlJpy = 0;
+    let hasAnyFxDayChange = false;
     let dayTrackedValuePrevJpy = 0;
     let dayTrackedCount = 0;
     let hasAnyFxBreakdown = false;
@@ -304,9 +314,17 @@ export function HoldingsView() {
       totalCostJpy += item.costJpy;
       totalPricePnlJpy += item.pricePnlJpy;
       totalFxPnlJpy += item.fxPnlJpy;
-      if (item.dayPnlJpy !== null) {
-        totalDayPnlJpy += item.dayPnlJpy;
-        dayTrackedValuePrevJpy += item.marketValueJpy - item.dayPnlJpy;
+      const dc = evaluateHoldingDayChange(
+        item.holding,
+        usdJpyRate,
+        usdJpyPrevClose,
+      );
+      if (dc !== null) {
+        totalDayPnlJpy += dc.dayPnlJpy;
+        totalPriceDayPnlJpy += dc.priceDayPnlJpy;
+        totalFxDayPnlJpy += dc.fxDayPnlJpy;
+        if (dc.hasFxDayChange) hasAnyFxDayChange = true;
+        dayTrackedValuePrevJpy += item.marketValueJpy - dc.dayPnlJpy;
         dayTrackedCount += 1;
       }
       if (item.hasFxBreakdown) hasAnyFxBreakdown = true;
@@ -339,6 +357,9 @@ export function HoldingsView() {
       totalPricePnlJpy,
       totalFxPnlJpy,
       totalDayPnlJpy,
+      totalPriceDayPnlJpy,
+      totalFxDayPnlJpy,
+      hasAnyFxDayChange,
       totalDayPnlRatio,
       dayTrackedCount,
       hasAnyFxBreakdown,
@@ -350,7 +371,7 @@ export function HoldingsView() {
       fundCount,
       uniqueSymbolCount: uniqueSymbols.size,
     };
-  }, [enrichedAll]);
+  }, [enrichedAll, usdJpyRate, usdJpyPrevClose]);
 
   const displayRows = useMemo<DisplayHoldingRow[]>(() => {
     const q = query.trim().toLowerCase();
@@ -579,6 +600,7 @@ export function HoldingsView() {
           c.holding,
           forecast.annualDividendPerShare,
           usdJpyRate,
+          c.effectiveAvgFxRate,
         ).annualNetJpy;
       }
     }
@@ -600,6 +622,123 @@ export function HoldingsView() {
       receivedJpy,
     };
   }, [selectedRow, dividendForecasts, usdJpyRate, dividends]);
+
+  const handleOpenSymbolDetail = useCallback(
+    (symbolKey: string) => {
+      setSectionTab("holdings");
+      const inCurrent = displayRows.find(
+        (r) =>
+          getDividendSymbolKey(r.primaryHolding) === symbolKey ||
+          r.rowKey === `sym:${symbolKey}`,
+      );
+      if (inCurrent) {
+        setSelectedRowKey(inCurrent.rowKey);
+        return;
+      }
+      // If current filters hid the symbol, reset filters and open it
+      setMarketFilter("ALL");
+      setAccountFilter("ALL");
+      setQuery("");
+      if (groupMode === "symbol") {
+        setSelectedRowKey(`sym:${symbolKey}`);
+      } else {
+        const firstMatch = holdings.find(
+          (h) => getDividendSymbolKey(h) === symbolKey,
+        );
+        if (firstMatch) {
+          setSelectedRowKey(firstMatch.id);
+        }
+      }
+    },
+    [
+      displayRows,
+      groupMode,
+      holdings,
+      setAccountFilter,
+      setMarketFilter,
+      setQuery,
+      setSectionTab,
+    ],
+  );
+
+  const priceAlerts = useMemo(() => {
+    const items: Array<{
+      id: string;
+      kind: "target_reached" | "stop_breached" | "watchlist_buy";
+      symbolKey: string;
+      symbol: string;
+      name: string;
+      currentPrice: number;
+      thresholdPrice: number;
+      currency: Holding["currency"];
+    }> = [];
+
+    const seenHoldingKeys = new Set<string>();
+    for (const h of holdings) {
+      const symKey = getDividendSymbolKey(h);
+      if (seenHoldingKeys.has(symKey)) continue;
+      seenHoldingKeys.add(symKey);
+      const note = symbolNotes[symKey];
+      if (!note || h.currentPrice <= 0) continue;
+
+      if (
+        typeof note.targetPrice === "number" &&
+        note.targetPrice > 0 &&
+        h.currentPrice >= note.targetPrice
+      ) {
+        items.push({
+          id: `target:${symKey}`,
+          kind: "target_reached",
+          symbolKey: symKey,
+          symbol: h.market === "FUND" ? "" : h.symbol,
+          name: h.name,
+          currentPrice: h.currentPrice,
+          thresholdPrice: note.targetPrice,
+          currency: h.currency,
+        });
+      }
+
+      if (
+        typeof note.stopPrice === "number" &&
+        note.stopPrice > 0 &&
+        h.currentPrice <= note.stopPrice
+      ) {
+        items.push({
+          id: `stop:${symKey}`,
+          kind: "stop_breached",
+          symbolKey: symKey,
+          symbol: h.market === "FUND" ? "" : h.symbol,
+          name: h.name,
+          currentPrice: h.currentPrice,
+          thresholdPrice: note.stopPrice,
+          currency: h.currency,
+        });
+      }
+    }
+
+    for (const w of watchlist) {
+      if (
+        typeof w.currentPrice === "number" &&
+        w.currentPrice > 0 &&
+        typeof w.targetBuyPrice === "number" &&
+        w.targetBuyPrice > 0 &&
+        w.currentPrice <= w.targetBuyPrice
+      ) {
+        items.push({
+          id: `watch:${w.id}`,
+          kind: "watchlist_buy",
+          symbolKey: getDividendSymbolKey(w),
+          symbol: w.market === "FUND" ? "" : w.symbol,
+          name: w.name,
+          currentPrice: w.currentPrice,
+          thresholdPrice: w.targetBuyPrice,
+          currency: w.currency,
+        });
+      }
+    }
+
+    return items;
+  }, [holdings, symbolNotes, watchlist]);
 
   const handleSortFieldChange = (nextField: SortField) => {
     setSortField(nextField);
@@ -669,7 +808,13 @@ export function HoldingsView() {
       }
       const data = (await res.json()) as LiveQuotesResponse;
       const { updatedHoldingsCount, updatedWatchlistCount, updatedFx } =
-        applyLiveQuotes(data.quotes ?? [], data.usdJpy?.rate, data.fetchedAt);
+        applyLiveQuotes(
+          data.quotes ?? [],
+          data.usdJpy?.rate,
+          data.fetchedAt,
+          data.usdJpy?.prevClose,
+        );
+      setAlertsDismissed(false);
 
       const failedCount = (data.quotes ?? []).filter(
         (q) => q.status === "error",
@@ -1186,6 +1331,76 @@ export function HoldingsView() {
         </div>
       )}
 
+      {/* Consolidated Price Alerts Bar (Target / Stop / Watchlist Buy) */}
+      {priceAlerts.length > 0 && !alertsDismissed && (
+        <section
+          aria-label="価格アラート通知"
+          className="rounded-xl border border-hairline bg-card p-3.5 shadow-2xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-ink">
+              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-brand-soft text-[11px] text-brand">
+                !
+              </span>
+              <span>価格ライン到達アラート（{priceAlerts.length}件）</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAlertsDismissed(true)}
+              aria-label="アラートバーを一時非表示"
+              className="rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-subtle hover:text-ink"
+            >
+              閉じる
+            </button>
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {priceAlerts.map((alert) => {
+              const badgeStyle =
+                alert.kind === "target_reached"
+                  ? "border-emerald-200 bg-gain-bg text-gain hover:brightness-95"
+                  : alert.kind === "stop_breached"
+                    ? "border-rose-200 bg-loss-bg text-loss hover:brightness-95"
+                    : "border-amber-200 bg-amber-50 text-amber-800 hover:brightness-95";
+              const label =
+                alert.kind === "target_reached"
+                  ? "目標株価到達"
+                  : alert.kind === "stop_breached"
+                    ? "見直しライン割れ"
+                    : "目標買値到達";
+
+              return (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={() => {
+                    if (alert.kind === "watchlist_buy") {
+                      setSectionTab("watchlist");
+                    } else {
+                      handleOpenSymbolDetail(alert.symbolKey);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-all ${badgeStyle}`}
+                >
+                  <span className="font-bold">{label}</span>
+                  <span className="opacity-50">|</span>
+                  {alert.symbol && (
+                    <span className="font-mono font-bold">{alert.symbol}</span>
+                  )}
+                  <span className="max-w-[140px] truncate font-medium">
+                    {alert.name}
+                  </span>
+                  <span className="tabular-nums text-[11px] opacity-90">
+                    ({formatCurrency(alert.currentPrice, alert.currency)} / 設定{" "}
+                    {formatCurrency(alert.thresholdPrice, alert.currency)})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {sectionTab === "watchlist" ? (
         <WatchlistPanel
           onConvertToHolding={handleConvertWatchlistToHolding}
@@ -1210,26 +1425,60 @@ export function HoldingsView() {
                 {formatJpyMasked(portfolioTotals.totalValueJpy, privacyMode)}
               </div>
               {portfolioTotals.dayTrackedCount > 0 && (
-                <div className="tabular-nums mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-ink-muted">前日比</span>
-                  <span
-                    className={`font-semibold ${
-                      portfolioTotals.totalDayPnlJpy >= 0
-                        ? "text-gain"
-                        : "text-loss"
-                    }`}
-                  >
-                    {formatJpyMasked(
-                      portfolioTotals.totalDayPnlJpy,
-                      privacyMode,
-                      true,
-                    )}{" "}
-                    ({formatPercent(portfolioTotals.totalDayPnlRatio)})
-                  </span>
-                  {lastQuotesUpdatedAt && (
-                    <span className="text-[10px] text-ink-muted">
-                      ・{formatDateTimeJP(lastQuotesUpdatedAt)}
+                <div className="tabular-nums mt-1.5 space-y-0.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-ink-muted">前日比</span>
+                    <span
+                      className={`font-semibold ${
+                        portfolioTotals.totalDayPnlJpy >= 0
+                          ? "text-gain"
+                          : "text-loss"
+                      }`}
+                    >
+                      {formatJpyMasked(
+                        portfolioTotals.totalDayPnlJpy,
+                        privacyMode,
+                        true,
+                      )}{" "}
+                      ({formatPercent(portfolioTotals.totalDayPnlRatio)})
                     </span>
+                    {lastQuotesUpdatedAt && (
+                      <span className="text-[10px] text-ink-muted">
+                        ・{formatDateTimeJP(lastQuotesUpdatedAt)}
+                      </span>
+                    )}
+                  </div>
+                  {portfolioTotals.hasAnyFxDayChange && (
+                    <div className="text-[11px] text-ink-muted">
+                      うち株価{" "}
+                      <span
+                        className={
+                          portfolioTotals.totalPriceDayPnlJpy >= 0
+                            ? "text-gain"
+                            : "text-loss"
+                        }
+                      >
+                        {formatJpyMasked(
+                          portfolioTotals.totalPriceDayPnlJpy,
+                          privacyMode,
+                          true,
+                        )}
+                      </span>{" "}
+                      / 為替{" "}
+                      <span
+                        className={
+                          portfolioTotals.totalFxDayPnlJpy >= 0
+                            ? "text-gain"
+                            : "text-loss"
+                        }
+                      >
+                        {formatJpyMasked(
+                          portfolioTotals.totalFxDayPnlJpy,
+                          privacyMode,
+                          true,
+                        )}
+                      </span>
+                    </div>
                   )}
                 </div>
               )}
@@ -1372,13 +1621,14 @@ export function HoldingsView() {
             </div>
           </section>
 
-          {/* Portfolio Analytics (Total Return + Allocation Donut) */}
+          {/* Portfolio Analytics (Total Return + Allocation Donut / Heatmap) */}
           <PortfolioAnalytics
             holdings={holdings}
             trades={trades}
             dividends={dividends}
             dividendForecasts={dividendForecasts}
             usdJpyRate={usdJpyRate}
+            usdJpyPrevClose={usdJpyPrevClose}
             derivedFxMap={derivedFxMap}
             totalCostJpy={portfolioTotals.totalCostJpy}
             totalValueJpy={portfolioTotals.totalValueJpy}
@@ -1387,6 +1637,7 @@ export function HoldingsView() {
             unclassifiedSectorCount={unclassifiedSectorCount}
             onAutoFillSectors={() => void handleAutoFillSectors()}
             isAutoFillingSectors={isAutoFillingSectors}
+            onSelectSymbol={handleOpenSymbolDetail}
           />
 
       {/* Filter & Search Bar */}

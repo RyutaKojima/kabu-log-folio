@@ -17,6 +17,7 @@ import type {
   Holding,
   Trade,
 } from "@/lib/types";
+import { PortfolioHeatmap } from "./portfolio-heatmap";
 
 type AllocationTab =
   | "market"
@@ -25,6 +26,8 @@ type AllocationTab =
   | "sector"
   | "symbol"
   | "yield";
+
+type AnalyticsVisualMode = "donut" | "heatmap";
 
 interface AllocationSlice {
   key: string;
@@ -52,6 +55,7 @@ interface PortfolioAnalyticsProps {
   dividends: DividendRecord[];
   dividendForecasts: Record<string, DividendForecast>;
   usdJpyRate: number;
+  usdJpyPrevClose?: number | null;
   derivedFxMap: Map<string, number>;
   totalCostJpy: number;
   totalValueJpy: number;
@@ -60,6 +64,7 @@ interface PortfolioAnalyticsProps {
   unclassifiedSectorCount?: number;
   onAutoFillSectors?: () => void;
   isAutoFillingSectors?: boolean;
+  onSelectSymbol?: (symbolKey: string) => void;
 }
 
 const TAB_LABELS: { id: AllocationTab; label: string }[] = [
@@ -77,6 +82,7 @@ export function PortfolioAnalytics({
   dividends,
   dividendForecasts,
   usdJpyRate,
+  usdJpyPrevClose,
   derivedFxMap,
   totalCostJpy,
   totalValueJpy,
@@ -85,7 +91,9 @@ export function PortfolioAnalytics({
   unclassifiedSectorCount = 0,
   onAutoFillSectors,
   isAutoFillingSectors = false,
+  onSelectSymbol,
 }: PortfolioAnalyticsProps) {
+  const [visualMode, setVisualMode] = useState<AnalyticsVisualMode>("donut");
   const [activeTab, setActiveTab] = useState<AllocationTab>("market");
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -166,6 +174,7 @@ export function PortfolioAnalytics({
                 h,
                 forecast.annualDividendPerShare,
                 usdJpyRate,
+                acqFx?.rate,
               ).yieldOnMarketNet
             : null;
 
@@ -297,7 +306,7 @@ export function PortfolioAnalytics({
             ポートフォリオ分析
           </h2>
           <span className="hidden rounded-full bg-subtle px-2 py-0.5 text-[10px] font-medium text-ink-secondary sm:inline">
-            トータルリターン・構成比
+            トータルリターン・構成比・ヒートマップ
           </span>
         </div>
         <button
@@ -479,14 +488,43 @@ export function PortfolioAnalytics({
             </div>
           </div>
 
-          {/* Right: Allocation Donut Chart */}
+          {/* Right: Allocation Donut Chart / Heatmap */}
           <div className="flex flex-col rounded-xl border border-hairline bg-subtle/45 p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold text-ink-muted">
-                  資産構成比（評価額ベース）
-                </span>
-                {activeTab === "sector" &&
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="可視化モード切替"
+                  className="inline-flex rounded-lg border border-hairline bg-card p-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    id="analytics-visual-donut"
+                    onClick={() => setVisualMode("donut")}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      visualMode === "donut"
+                        ? "bg-brand text-white"
+                        : "text-ink-secondary hover:bg-subtle hover:text-ink"
+                    }`}
+                  >
+                    構成比
+                  </button>
+                  <button
+                    type="button"
+                    id="analytics-visual-heatmap"
+                    onClick={() => setVisualMode("heatmap")}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      visualMode === "heatmap"
+                        ? "bg-brand text-white"
+                        : "text-ink-secondary hover:bg-subtle hover:text-ink"
+                    }`}
+                  >
+                    ヒートマップ
+                  </button>
+                </div>
+
+                {visualMode === "donut" &&
+                  activeTab === "sector" &&
                   unclassifiedSectorCount > 0 &&
                   onAutoFillSectors && (
                     <button
@@ -500,7 +538,7 @@ export function PortfolioAnalytics({
                         : `未分類(${unclassifiedSectorCount}件)を自動補完`}
                     </button>
                   )}
-                {activeTab === "symbol" && (
+                {visualMode === "donut" && activeTab === "symbol" && (
                   <label className="flex items-center gap-1 text-[10px] text-ink-muted">
                     未満をその他:
                     <select
@@ -518,28 +556,40 @@ export function PortfolioAnalytics({
                   </label>
                 )}
               </div>
-              <div className="inline-flex rounded-lg border border-hairline bg-card p-0.5">
-                {TAB_LABELS.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(tab.id);
-                      setHoveredKey(null);
-                    }}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      activeTab === tab.id
-                        ? "bg-brand text-white"
-                        : "text-ink-secondary hover:bg-subtle hover:text-ink"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+
+              {visualMode === "donut" && (
+                <div className="inline-flex flex-wrap rounded-lg border border-hairline bg-card p-0.5">
+                  {TAB_LABELS.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(tab.id);
+                        setHoveredKey(null);
+                      }}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        activeTab === tab.id
+                          ? "bg-brand text-white"
+                          : "text-ink-secondary hover:bg-subtle hover:text-ink"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {slices.length === 0 ? (
+            {visualMode === "heatmap" ? (
+              <PortfolioHeatmap
+                holdings={holdings}
+                usdJpyRate={usdJpyRate}
+                usdJpyPrevClose={usdJpyPrevClose}
+                derivedFxMap={derivedFxMap}
+                privacyMode={privacyMode}
+                onSelectSymbol={onSelectSymbol}
+              />
+            ) : slices.length === 0 ? (
               <div className="flex flex-1 items-center justify-center py-10 text-xs text-ink-muted">
                 保有データがないため構成比を表示できません。
               </div>

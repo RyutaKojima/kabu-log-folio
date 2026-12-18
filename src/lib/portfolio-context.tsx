@@ -17,12 +17,14 @@ import {
   getHoldingKey,
 } from "./format";
 import {
+  DEFAULT_USD_JPY_PREV_CLOSE,
   DEFAULT_USD_JPY_RATE,
   INITIAL_DAILY_SNAPSHOTS,
   INITIAL_DIVIDENDS,
   INITIAL_DIVIDEND_FORECASTS,
   INITIAL_HOLDINGS,
   INITIAL_IMPORT_HISTORY,
+  INITIAL_SYMBOL_NOTES,
   INITIAL_TRADES,
   INITIAL_WATCHLIST,
 } from "./mock-data";
@@ -30,6 +32,10 @@ import {
   deleteGenerationSnapshot,
   saveGenerationSnapshot,
 } from "./snapshot-db";
+import {
+  applyTradeToHoldings,
+  type HoldingSyncOutcome,
+} from "./trade-sync";
 import type {
   DataMode,
   DividendForecast,
@@ -64,6 +70,7 @@ interface PortfolioState {
   importHistory: ImportHistoryItem[];
   lastImportUndo: LastImportUndo | null;
   usdJpyRate: number;
+  usdJpyPrevClose: number | null;
   lastQuotesUpdatedAt: string | null;
   lastJsonBackupAt: string | null;
   backupReminderDismissedAt: string | null;
@@ -78,13 +85,14 @@ const DEFAULT_STATE: PortfolioState = {
   trades: INITIAL_TRADES,
   dividends: INITIAL_DIVIDENDS,
   dividendForecasts: INITIAL_DIVIDEND_FORECASTS,
-  symbolNotes: {},
+  symbolNotes: INITIAL_SYMBOL_NOTES,
   watchlist: INITIAL_WATCHLIST,
   dailySnapshots: INITIAL_DAILY_SNAPSHOTS,
   nisaConfig: {},
   importHistory: INITIAL_IMPORT_HISTORY,
   lastImportUndo: null,
   usdJpyRate: DEFAULT_USD_JPY_RATE,
+  usdJpyPrevClose: DEFAULT_USD_JPY_PREV_CLOSE,
   lastQuotesUpdatedAt: null,
   lastJsonBackupAt: null,
   backupReminderDismissedAt: null,
@@ -183,6 +191,7 @@ function buildBackupPayloadFromState(
       nisaConfig: current.nisaConfig,
       importHistory: current.importHistory,
       usdJpyRate: current.usdJpyRate,
+      usdJpyPrevClose: current.usdJpyPrevClose ?? undefined,
       dataMode: current.dataMode,
     },
   };
@@ -261,7 +270,9 @@ function readClientState(): PortfolioState {
       typeof parsed.symbolNotes === "object" &&
       !Array.isArray(parsed.symbolNotes)
         ? parsed.symbolNotes
-        : {};
+        : dataMode === "sample"
+          ? INITIAL_SYMBOL_NOTES
+          : {};
 
     const watchlist = Array.isArray(parsed.watchlist)
       ? parsed.watchlist
@@ -311,6 +322,13 @@ function readClientState(): PortfolioState {
         typeof parsed.usdJpyRate === "number" && parsed.usdJpyRate > 0
           ? parsed.usdJpyRate
           : DEFAULT_USD_JPY_RATE,
+      usdJpyPrevClose:
+        typeof parsed.usdJpyPrevClose === "number" &&
+        parsed.usdJpyPrevClose > 0
+          ? parsed.usdJpyPrevClose
+          : dataMode === "sample"
+            ? DEFAULT_USD_JPY_PREV_CLOSE
+            : null,
       lastQuotesUpdatedAt:
         typeof parsed.lastQuotesUpdatedAt === "string"
           ? parsed.lastQuotesUpdatedAt
@@ -407,6 +425,7 @@ interface PortfolioContextValue extends PortfolioState {
     quotes: LiveQuoteItem[],
     nextUsdJpyRate?: number,
     fetchedAt?: string,
+    nextUsdJpyPrevClose?: number,
   ) => {
     updatedHoldingsCount: number;
     updatedWatchlistCount: number;
@@ -419,7 +438,10 @@ interface PortfolioContextValue extends PortfolioState {
   addHolding: (holding: Holding) => void;
   updateHolding: (holding: Holding) => void;
   deleteHolding: (holdingId: string) => void;
-  addTrade: (trade: Trade) => void;
+  addTrade: (
+    trade: Trade,
+    options?: { syncHolding?: boolean },
+  ) => HoldingSyncOutcome | null;
   updateTrade: (trade: Trade) => void;
   deleteTrade: (tradeId: string) => void;
   upsertSymbolNote: (note: SymbolNote) => void;
@@ -526,7 +548,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const setUsdJpyRate = useCallback((rate: number) => {
     if (!Number.isFinite(rate) || rate <= 0) return;
     const current = readClientState();
-    writeClientState({ ...current, usdJpyRate: Number(rate.toFixed(2)) });
+    writeClientState({
+      ...current,
+      usdJpyRate: Number(rate.toFixed(2)),
+      usdJpyPrevClose: null,
+    });
   }, []);
 
   const togglePrivacyMode = useCallback(() => {
@@ -569,6 +595,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       quotes: LiveQuoteItem[],
       nextUsdJpyRate?: number,
       fetchedAt?: string,
+      nextUsdJpyPrevClose?: number,
     ): {
       updatedHoldingsCount: number;
       updatedWatchlistCount: number;
@@ -634,6 +661,14 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         ? Number(nextUsdJpyRate.toFixed(2))
         : current.usdJpyRate;
 
+      const finalFxPrevClose = updatedFx
+        ? typeof nextUsdJpyPrevClose === "number" &&
+          Number.isFinite(nextUsdJpyPrevClose) &&
+          nextUsdJpyPrevClose > 0
+          ? Number(nextUsdJpyPrevClose.toFixed(2))
+          : null
+        : current.usdJpyPrevClose;
+
       if (
         updatedHoldingsCount > 0 ||
         updatedWatchlistCount > 0 ||
@@ -654,6 +689,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
             snapPoint,
           ),
           usdJpyRate: finalFx,
+          usdJpyPrevClose: finalFxPrevClose,
           lastQuotesUpdatedAt: timestamp,
         });
       }
@@ -740,17 +776,46 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const addTrade = useCallback((trade: Trade) => {
-    const current = readClientState();
-    const nextTrades = [trade, ...current.trades].sort((a, b) =>
-      b.tradeDate.localeCompare(a.tradeDate),
-    );
-    writeClientState({
-      ...current,
-      trades: nextTrades,
-      dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
-    });
-  }, []);
+  const addTrade = useCallback(
+    (
+      trade: Trade,
+      options?: { syncHolding?: boolean },
+    ): HoldingSyncOutcome | null => {
+      const current = readClientState();
+      const nextTrades = [trade, ...current.trades].sort((a, b) =>
+        b.tradeDate.localeCompare(a.tradeDate),
+      );
+
+      let nextHoldings = current.holdings;
+      let outcome: HoldingSyncOutcome | null = null;
+
+      if (options?.syncHolding) {
+        const derivedFxMap = deriveAcquisitionFxRates(current.trades);
+        outcome = applyTradeToHoldings(
+          current.holdings,
+          trade,
+          current.usdJpyRate,
+          derivedFxMap,
+        );
+        nextHoldings = outcome.nextHoldings;
+        if (outcome.action === "closed" || outcome.action === "updated") {
+          recordAutoGeneration(
+            `売買登録による保有連動前 (${trade.symbol || trade.name})`,
+            current,
+          );
+        }
+      }
+
+      writeClientState({
+        ...current,
+        holdings: nextHoldings,
+        trades: nextTrades,
+        dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
+      });
+      return outcome;
+    },
+    [],
+  );
 
   const updateTrade = useCallback((trade: Trade) => {
     const current = readClientState();
@@ -1149,6 +1214,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         body.usdJpyRate > 0
           ? Number(body.usdJpyRate.toFixed(2))
           : current.usdJpyRate;
+      const nextPrevClose =
+        typeof body.usdJpyPrevClose === "number" &&
+        Number.isFinite(body.usdJpyPrevClose) &&
+        body.usdJpyPrevClose > 0
+          ? Number(body.usdJpyPrevClose.toFixed(2))
+          : null;
       const nextMode: DataMode =
         body.dataMode === "sample" ||
         body.dataMode === "real" ||
@@ -1174,6 +1245,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         importHistory: nextHistory,
         lastImportUndo: null,
         usdJpyRate: nextRate,
+        usdJpyPrevClose: nextPrevClose,
         dataMode: nextMode,
       });
 
@@ -1289,6 +1361,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       importHistory: [],
       lastImportUndo: null,
       usdJpyRate: current.usdJpyRate,
+      usdJpyPrevClose: null,
       lastQuotesUpdatedAt: null,
       lastJsonBackupAt: current.lastJsonBackupAt,
       backupReminderDismissedAt: current.backupReminderDismissedAt,

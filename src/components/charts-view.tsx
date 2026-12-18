@@ -212,14 +212,17 @@ export function ChartsView() {
 
   const selectedDividendSummary = useMemo(() => {
     if (!selectedOption) return null;
+    const derivedFxMap = deriveAcquisitionFxRates(trades);
     const forecast = dividendForecasts[selectedOption.key];
     let annualNetJpy = 0;
     if (forecast && forecast.annualDividendPerShare > 0) {
       for (const h of selectedOption.holdings) {
+        const acqFx = getHoldingAcquisitionFxRate(h, derivedFxMap);
         annualNetJpy += estimateHoldingDividend(
           h,
           forecast.annualDividendPerShare,
           usdJpyRate,
+          acqFx?.rate,
         ).annualNetJpy;
       }
     }
@@ -232,7 +235,7 @@ export function ChartsView() {
       hasForecast: Boolean(forecast && forecast.annualDividendPerShare > 0),
       isNoDividend: Boolean(forecast?.noDividend),
     };
-  }, [selectedOption, dividendForecasts, usdJpyRate, dividends]);
+  }, [selectedOption, trades, dividendForecasts, usdJpyRate, dividends]);
 
   return (
     <div className="space-y-6">

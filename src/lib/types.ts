@@ -304,6 +304,7 @@ export interface PortfolioBackupPayload {
     nisaConfig?: NisaQuotaConfig;
     importHistory: ImportHistoryItem[];
     usdJpyRate: number;
+    usdJpyPrevClose?: number;
     dataMode: DataMode;
   };
 }
