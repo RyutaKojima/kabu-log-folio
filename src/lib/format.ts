@@ -314,6 +314,7 @@ export function estimateHoldingDividend(
   holding: Holding,
   annualDividendPerShare: number,
   usdJpyRate: number,
+  derivedAvgFxRate?: number,
 ): HoldingDividendEstimate {
   const fx = holding.currency === "USD" ? usdJpyRate : 1;
   const unitDivisor =
@@ -328,7 +329,11 @@ export function estimateHoldingDividend(
   const annualGrossJpy = annualGrossNative * fx;
   const annualNetJpy = annualNetNative * fx;
 
-  const { costJpy, marketValueJpy } = evaluateHolding(holding, usdJpyRate);
+  const { costJpy, marketValueJpy } = evaluateHolding(
+    holding,
+    usdJpyRate,
+    derivedAvgFxRate,
+  );
   const yieldOnCostGross = costJpy > 0 ? annualGrossJpy / costJpy : 0;
   const yieldOnCostNet = costJpy > 0 ? annualNetJpy / costJpy : 0;
   const yieldOnMarketGross =
@@ -382,12 +387,17 @@ export function formatCurrencyMasked(
 export interface HoldingDayChange {
   changeNativePerUnit: number;
   changeRatio: number;
+  dayChangeRatioJpy: number;
   dayPnlJpy: number;
+  priceDayPnlJpy: number;
+  fxDayPnlJpy: number;
+  hasFxDayChange: boolean;
 }
 
 export function evaluateHoldingDayChange(
   holding: Holding,
   usdJpyRate: number,
+  usdJpyPrevClose?: number | null,
 ): HoldingDayChange | null {
   if (
     typeof holding.prevClose !== "number" ||
@@ -400,12 +410,45 @@ export function evaluateHoldingDayChange(
   const changeRatio = changeNativePerUnit / holding.prevClose;
   const unitDivisor =
     holding.priceUnit ?? (holding.market === "FUND" ? 10000 : 1);
+
+  if (
+    holding.currency === "USD" &&
+    typeof usdJpyPrevClose === "number" &&
+    Number.isFinite(usdJpyPrevClose) &&
+    usdJpyPrevClose > 0
+  ) {
+    const prevValueNative = (holding.prevClose * holding.quantity) / unitDivisor;
+    const currValueNative =
+      (holding.currentPrice * holding.quantity) / unitDivisor;
+    const prevValJpy = prevValueNative * usdJpyPrevClose;
+    const currValJpy = currValueNative * usdJpyRate;
+    const dayPnlJpy = currValJpy - prevValJpy;
+    const priceDayPnlJpy =
+      ((changeNativePerUnit * holding.quantity) / unitDivisor) * usdJpyRate;
+    const fxDayPnlJpy = dayPnlJpy - priceDayPnlJpy;
+    const dayChangeRatioJpy = prevValJpy > 0 ? dayPnlJpy / prevValJpy : changeRatio;
+    return {
+      changeNativePerUnit,
+      changeRatio,
+      dayChangeRatioJpy,
+      dayPnlJpy,
+      priceDayPnlJpy,
+      fxDayPnlJpy,
+      hasFxDayChange: true,
+    };
+  }
+
   const fx = holding.currency === "USD" ? usdJpyRate : 1;
-  const dayPnlJpy = ((changeNativePerUnit * holding.quantity) / unitDivisor) * fx;
+  const priceDayPnlJpy =
+    ((changeNativePerUnit * holding.quantity) / unitDivisor) * fx;
   return {
     changeNativePerUnit,
     changeRatio,
-    dayPnlJpy,
+    dayChangeRatioJpy: changeRatio,
+    dayPnlJpy: priceDayPnlJpy,
+    priceDayPnlJpy,
+    fxDayPnlJpy: 0,
+    hasFxDayChange: false,
   };
 }
 

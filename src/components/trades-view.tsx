@@ -8,14 +8,21 @@ import {
   MARKET_LABELS,
   SIDE_LABELS,
   TRADE_TAG_PRESETS,
+  deriveAcquisitionFxRates,
   formatCurrency,
   formatCurrencyMasked,
   formatDateJP,
+  formatJpy,
   formatJpyMasked,
   formatQuantity,
   getDividendSymbolKey,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
+import {
+  applyTradeToHoldings,
+  estimateSellRealizedPnlJpy,
+  findMatchingHolding,
+} from "@/lib/trade-sync";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   AccountType,
@@ -60,6 +67,7 @@ interface TradeFormState {
   memo: string;
   tags: string[];
   customTagInput: string;
+  syncHoldingOnCreate: boolean;
 }
 
 function buildEmptyTradeForm(usdJpyRate: number): TradeFormState {
@@ -83,6 +91,7 @@ function buildEmptyTradeForm(usdJpyRate: number): TradeFormState {
     memo: "",
     tags: [],
     customTagInput: "",
+    syncHoldingOnCreate: true,
   };
 }
 
@@ -124,6 +133,7 @@ function formatMonthLabel(monthKey: string): string {
 export function TradesView() {
   const searchParams = useSearchParams();
   const initialQuery = searchParams.get("q") ?? "";
+  const initialTagParam = searchParams.get("tag") ?? "";
 
   const {
     holdings,
@@ -149,7 +159,7 @@ export function TradesView() {
   >("trades.accountFilter", "ALL");
   const [tagFilter, setTagFilter] = usePersistentState(
     "trades.tagFilter",
-    "ALL",
+    initialTagParam || "ALL",
   );
   const [yearFilter, setYearFilter] = usePersistentState(
     "trades.yearFilter",
@@ -172,7 +182,15 @@ export function TradesView() {
     if (initialQuery) setQuery(initialQuery);
   }, [initialQuery, setQuery]);
 
+  useEffect(() => {
+    if (initialTagParam) {
+      setTagFilter(initialTagParam);
+      setPage(1);
+    }
+  }, [initialTagParam, setTagFilter, setPage]);
+
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
   // Inline memo/tag editor inside Trade Detail Modal
   const [editingMemoTradeId, setEditingMemoTradeId] = useState<string | null>(
@@ -436,6 +454,91 @@ export function TradesView() {
     setPage(1);
   };
 
+  const derivedFxMap = useMemo(
+    () => deriveAcquisitionFxRates(trades),
+    [trades],
+  );
+
+  const matchingFormHolding = useMemo(() => {
+    if (!tradeForm.name.trim() && !tradeForm.symbol.trim()) return null;
+    return findMatchingHolding(holdings, {
+      market: tradeForm.market,
+      accountType: tradeForm.accountType,
+      symbol: tradeForm.symbol,
+      name: tradeForm.name,
+    });
+  }, [
+    holdings,
+    tradeForm.market,
+    tradeForm.accountType,
+    tradeForm.symbol,
+    tradeForm.name,
+  ]);
+
+  const estimatedSellRealizedPnl = useMemo(() => {
+    if (tradeForm.side !== "SELL" || !matchingFormHolding) return null;
+    const qty = Number(tradeForm.quantity);
+    const price = Number(tradeForm.price);
+    const fee = Number(tradeForm.fee) || 0;
+    const fx =
+      tradeForm.market === "US"
+        ? Number(tradeForm.fxRate) > 0
+          ? Number(tradeForm.fxRate)
+          : usdJpyRate
+        : 1;
+    return estimateSellRealizedPnlJpy({
+      holding: matchingFormHolding,
+      sellQuantity: qty,
+      sellPrice: price,
+      feeNative: fee,
+      sellFxRate: fx,
+      derivedFxMap,
+    });
+  }, [
+    tradeForm.side,
+    tradeForm.quantity,
+    tradeForm.price,
+    tradeForm.fee,
+    tradeForm.market,
+    tradeForm.fxRate,
+    matchingFormHolding,
+    usdJpyRate,
+    derivedFxMap,
+  ]);
+
+  const holdingSyncPreview = useMemo(() => {
+    if (tradeForm.editingId) return null;
+    const qty = Number(tradeForm.quantity);
+    const price = Number(tradeForm.price);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+      return null;
+    }
+    if (!tradeForm.name.trim() && !tradeForm.symbol.trim()) return null;
+    const draftTrade: Trade = {
+      id: "__preview__",
+      tradeDate: tradeForm.tradeDate || "2026-12-18",
+      symbol: tradeForm.symbol.trim().toUpperCase(),
+      name: tradeForm.name.trim() || tradeForm.symbol.trim().toUpperCase(),
+      market: tradeForm.market,
+      currency: tradeForm.market === "US" ? "USD" : "JPY",
+      accountType: tradeForm.accountType,
+      side: tradeForm.side,
+      quantity: qty,
+      price,
+      fee: Math.max(0, Number(tradeForm.fee) || 0),
+      tax: Math.max(0, Number(tradeForm.tax) || 0),
+      fxRate:
+        tradeForm.market === "US"
+          ? Number(tradeForm.fxRate) > 0
+            ? Number(tradeForm.fxRate)
+            : usdJpyRate
+          : undefined,
+      settlementAmountJpy: 0,
+      source: "手動登録",
+    };
+    return applyTradeToHoldings(holdings, draftTrade, usdJpyRate, derivedFxMap);
+  }, [tradeForm, holdings, usdJpyRate, derivedFxMap]);
+
   // Manual Trade Create/Edit Handlers
   const openCreateTradeModal = () => {
     setTradeForm(buildEmptyTradeForm(usdJpyRate));
@@ -467,6 +570,7 @@ export function TradesView() {
       memo: trade.memo ?? "",
       tags: trade.tags ? [...trade.tags] : [],
       customTagInput: "",
+      syncHoldingOnCreate: false,
     });
     setTradeFormError(null);
     setTradeModalOpen(true);
@@ -559,8 +663,14 @@ export function TradesView() {
     }
 
     const realizedPnlNum =
-      tradeForm.side === "SELL" && tradeForm.realizedPnlJpy.trim() !== ""
-        ? Number(tradeForm.realizedPnlJpy)
+      tradeForm.side === "SELL"
+        ? tradeForm.realizedPnlJpy.trim() !== ""
+          ? Number(tradeForm.realizedPnlJpy)
+          : !tradeForm.editingId &&
+              tradeForm.syncHoldingOnCreate &&
+              estimatedSellRealizedPnl !== null
+            ? estimatedSellRealizedPnl
+            : undefined
         : undefined;
     if (realizedPnlNum !== undefined && !Number.isFinite(realizedPnlNum)) {
       setTradeFormError("実現損益は数値で入力してください。");
@@ -599,7 +709,28 @@ export function TradesView() {
     if (tradeForm.editingId) {
       updateTrade(nextTrade);
     } else {
-      addTrade(nextTrade);
+      const syncOutcome = addTrade(nextTrade, {
+        syncHolding: tradeForm.syncHoldingOnCreate,
+      });
+      if (syncOutcome && syncOutcome.action !== "unchanged") {
+        const displayTitle = symbol ? `${symbol} ${name}` : name;
+        if (syncOutcome.action === "created") {
+          setSyncFeedback(
+            `売買を登録し、保有銘柄に「${displayTitle}」（${formatQuantity(qty, nextTrade.market)}）を新規追加しました。`,
+          );
+        } else if (syncOutcome.action === "closed") {
+          setSyncFeedback(
+            `売却を登録し、「${displayTitle}」を全数量売却として保有銘柄から除外しました（誤操作時は世代履歴から復元可能）。`,
+          );
+        } else if (
+          typeof syncOutcome.beforeQuantity === "number" &&
+          typeof syncOutcome.afterQuantity === "number"
+        ) {
+          setSyncFeedback(
+            `売買を登録し、保有銘柄「${displayTitle}」の数量を ${formatQuantity(syncOutcome.beforeQuantity, nextTrade.market)} → ${formatQuantity(syncOutcome.afterQuantity, nextTrade.market)} に自動更新しました。`,
+          );
+        }
+      }
     }
     setTradeModalOpen(false);
     setTradeFormError(null);
@@ -886,6 +1017,23 @@ export function TradesView() {
           </Link>
         </div>
       </div>
+
+      {syncFeedback && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-gain-bg px-4 py-2.5 text-xs text-gain"
+        >
+          <span>{syncFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setSyncFeedback(null)}
+            aria-label="通知を閉じる"
+            className="shrink-0 rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Summary Strip */}
       <section
@@ -2069,9 +2217,25 @@ export function TradesView() {
 
                 {tradeForm.side === "SELL" && (
                   <div>
-                    <label className="block font-medium text-ink-secondary">
-                      実現損益（円・任意）
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-medium text-ink-secondary">
+                        実現損益（円・任意）
+                      </label>
+                      {estimatedSellRealizedPnl !== null && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTradeForm((prev) => ({
+                              ...prev,
+                              realizedPnlJpy: String(estimatedSellRealizedPnl),
+                            }))
+                          }
+                          className="tabular-nums text-[10px] font-semibold text-brand hover:underline"
+                        >
+                          取得単価から試算 ({formatJpy(estimatedSellRealizedPnl, true)})
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="number"
                       step="1"
@@ -2082,12 +2246,122 @@ export function TradesView() {
                           realizedPnlJpy: e.target.value,
                         }))
                       }
-                      placeholder="例: 25000 / -12000"
+                      placeholder={
+                        !tradeForm.editingId &&
+                        tradeForm.syncHoldingOnCreate &&
+                        estimatedSellRealizedPnl !== null
+                          ? `未入力時は概算 ${formatJpy(estimatedSellRealizedPnl, true)} を自動記録`
+                          : "例: 25000 / -12000"
+                      }
                       className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
                     />
                   </div>
                 )}
               </div>
+
+              {/* Holding Auto-Sync Option (New Manual Trades Only) */}
+              {!tradeForm.editingId && (
+                <div className="rounded-xl border border-hairline bg-subtle/50 p-3">
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={tradeForm.syncHoldingOnCreate}
+                      onChange={(e) =>
+                        setTradeForm((prev) => ({
+                          ...prev,
+                          syncHoldingOnCreate: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 accent-brand"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-ink">
+                        保有銘柄の数量・平均取得単価にも自動反映する
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+                        買付時は移動平均法で数量・取得単価（新規銘柄は保有追加）を更新し、売却時は保有数量を減算します。
+                      </p>
+                      {tradeForm.syncHoldingOnCreate && holdingSyncPreview && (
+                        <div className="tabular-nums mt-1.5 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-[11px] text-ink-secondary">
+                          {holdingSyncPreview.action === "created" && (
+                            <span>
+                              反映プレビュー: 新規保有として{" "}
+                              <strong className="text-brand">
+                                {formatQuantity(
+                                  holdingSyncPreview.afterQuantity ?? 0,
+                                  tradeForm.market,
+                                )}
+                              </strong>{" "}
+                              （取得単価{" "}
+                              {formatCurrency(
+                                holdingSyncPreview.afterAvgCost ?? 0,
+                                tradeForm.market === "US" ? "USD" : "JPY",
+                              )}
+                              ）を追加
+                            </span>
+                          )}
+                          {holdingSyncPreview.action === "updated" && (
+                            <span>
+                              反映プレビュー: 数量{" "}
+                              <strong>
+                                {formatQuantity(
+                                  holdingSyncPreview.beforeQuantity ?? 0,
+                                  tradeForm.market,
+                                )}
+                              </strong>{" "}
+                              →{" "}
+                              <strong className="text-brand">
+                                {formatQuantity(
+                                  holdingSyncPreview.afterQuantity ?? 0,
+                                  tradeForm.market,
+                                )}
+                              </strong>
+                              {tradeForm.side === "BUY" &&
+                                typeof holdingSyncPreview.beforeAvgCost ===
+                                  "number" &&
+                                typeof holdingSyncPreview.afterAvgCost ===
+                                  "number" && (
+                                  <>
+                                    {" "}
+                                    / 平均取得単価{" "}
+                                    {formatCurrency(
+                                      holdingSyncPreview.beforeAvgCost,
+                                      tradeForm.market === "US" ? "USD" : "JPY",
+                                    )}{" "}
+                                    →{" "}
+                                    <strong className="text-ink">
+                                      {formatCurrency(
+                                        holdingSyncPreview.afterAvgCost,
+                                        tradeForm.market === "US"
+                                          ? "USD"
+                                          : "JPY",
+                                      )}
+                                    </strong>
+                                  </>
+                                )}
+                            </span>
+                          )}
+                          {holdingSyncPreview.action === "closed" && (
+                            <span className="text-amber-800">
+                              反映プレビュー: 保有全数量（
+                              {formatQuantity(
+                                holdingSyncPreview.beforeQuantity ?? 0,
+                                tradeForm.market,
+                              )}
+                              ）の売却として保有銘柄リストから完了除外
+                            </span>
+                          )}
+                          {holdingSyncPreview.action === "unchanged" && (
+                            <span className="text-ink-muted">
+                              該当する保有ポジションが見つからないため、売買記録のみ保存されます
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                </div>
+              )}
 
               {/* Strategy Tags */}
               <div>

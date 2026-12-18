@@ -4,11 +4,13 @@ import type {
   Holding,
   ImportHistoryItem,
   PortfolioSnapshotPoint,
+  SymbolNote,
   Trade,
   WatchlistItem,
 } from "./types";
 
 export const DEFAULT_USD_JPY_RATE = 154.5;
+export const DEFAULT_USD_JPY_PREV_CLOSE = 153.85;
 
 export const INITIAL_HOLDINGS: Holding[] = [
   {
@@ -21,6 +23,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 300,
     avgCost: 2680,
     currentPrice: 2945,
+    prevClose: 2898,
     sector: "輸送用機器",
     updatedAt: "2026-12-10",
   },
@@ -34,6 +37,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 400,
     avgCost: 1520,
     currentPrice: 1842,
+    prevClose: 1810,
     sector: "銀行業",
     updatedAt: "2026-12-10",
   },
@@ -47,6 +51,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 100,
     avgCost: 3180,
     currentPrice: 3025,
+    prevClose: 3060,
     sector: "電気機器",
     updatedAt: "2026-12-10",
   },
@@ -60,6 +65,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 2000,
     avgCost: 162,
     currentPrice: 155.4,
+    prevClose: 156.1,
     sector: "情報・通信業",
     updatedAt: "2026-12-10",
   },
@@ -73,6 +79,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 12,
     avgCost: 482.5,
     currentPrice: 548.2,
+    prevClose: 544.1,
     sector: "米国ETF",
     updatedAt: "2026-12-10",
   },
@@ -86,6 +93,7 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 15,
     avgCost: 206.4,
     currentPrice: 234.8,
+    prevClose: 231.9,
     sector: "テクノロジー",
     updatedAt: "2026-12-10",
   },
@@ -99,10 +107,33 @@ export const INITIAL_HOLDINGS: Holding[] = [
     quantity: 8,
     avgCost: 438.0,
     currentPrice: 424.5,
+    prevClose: 429.2,
     sector: "テクノロジー",
     updatedAt: "2026-12-10",
   },
 ];
+
+export const INITIAL_SYMBOL_NOTES: Record<string, SymbolNote> = {
+  "8306": {
+    symbolKey: "8306",
+    thesis: "日銀利上げメリットと累進配当方針を評価。1,800円超で一部リバランスも検討。",
+    targetPrice: 1800,
+    stopPrice: 1380,
+    updatedAt: "2026-12-01",
+  },
+  "6758": {
+    symbolKey: "6758",
+    thesis: "ゲーム・音楽IPの収益成長期待。3,050円を明確に割り込んだ場合はポジション見直し。",
+    targetPrice: 3600,
+    stopPrice: 3050,
+    updatedAt: "2026-11-15",
+  },
+  VOO: {
+    symbolKey: "VOO",
+    thesis: "新NISA成長投資枠のコア資産として長期ガチホ方針。",
+    updatedAt: "2026-12-02",
+  },
+};
 
 export const INITIAL_TRADES: Trade[] = [
   {
@@ -122,6 +153,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 181000,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "金利上昇局面での押し目買い増し",
+    tags: ["高配当", "押し目買い"],
   },
   {
     id: "t-20261202-voo",
@@ -141,6 +173,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 166104,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "成長投資枠の定期買付",
+    tags: ["積立", "長期保有"],
   },
   {
     id: "t-20261125-7203-sell",
@@ -160,6 +193,7 @@ export const INITIAL_TRADES: Trade[] = [
     realizedPnlJpy: 31000,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "一部利益確定・ポジション調整",
+    tags: ["利益確定", "リバランス", "高配当"],
   },
   {
     id: "t-20261114-aapl",
@@ -179,6 +213,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 175814,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "決算後の押し目で追加",
+    tags: ["成長投資", "押し目買い"],
   },
   {
     id: "t-20261029-6758",
@@ -196,6 +231,7 @@ export const INITIAL_TRADES: Trade[] = [
     tax: 0,
     settlementAmountJpy: 318000,
     source: "SBI証券 CSV（初期サンプル）",
+    tags: ["成長投資"],
   },
   {
     id: "t-20261015-nvda-sell",
@@ -216,6 +252,27 @@ export const INITIAL_TRADES: Trade[] = [
     realizedPnlJpy: 48200,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "目標株価到達のため全株売却",
+    tags: ["成長投資", "利益確定"],
+  },
+  {
+    id: "t-20260928-6501-sell",
+    tradeDate: "2026-09-28",
+    settlementDate: "2026-09-30",
+    symbol: "6501",
+    name: "日立製作所",
+    market: "JP",
+    currency: "JPY",
+    accountType: "SPECIFIC",
+    side: "SELL",
+    quantity: 100,
+    price: 3680,
+    fee: 0,
+    tax: 0,
+    settlementAmountJpy: 368000,
+    realizedPnlJpy: -14500,
+    source: "SBI証券 CSV（初期サンプル）",
+    memo: "サポートライン割れのためルール通り損切り",
+    tags: ["損切り", "成長投資"],
   },
   {
     id: "t-20260920-9432",
@@ -234,6 +291,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 158000,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "配当目的の長期保有",
+    tags: ["高配当", "長期保有"],
   },
   {
     id: "t-20260904-msft",
@@ -252,6 +310,7 @@ export const INITIAL_TRADES: Trade[] = [
     fxRate: 145.6,
     settlementAmountJpy: 512953,
     source: "SBI証券 CSV（初期サンプル）",
+    tags: ["成長投資", "長期保有"],
   },
   {
     id: "t-20260807-7203-buy2",
@@ -270,6 +329,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 512000,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "急落局面でナンピン買い増し",
+    tags: ["高配当", "押し目買い"],
   },
   {
     id: "t-20260618-voo-buy",
@@ -289,6 +349,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 371952,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "ボーナス資金での買付",
+    tags: ["長期保有"],
   },
   {
     id: "t-20260515-8306-buy",
@@ -307,6 +368,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 426900,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "本決算・増配発表後にエントリー",
+    tags: ["高配当", "長期保有"],
   },
   {
     id: "t-20260410-7203-buy1",
@@ -325,6 +387,7 @@ export const INITIAL_TRADES: Trade[] = [
     settlementAmountJpy: 560000,
     source: "SBI証券 CSV（初期サンプル）",
     memo: "新規エントリー（高配当・主力枠）",
+    tags: ["高配当"],
   },
 ];
 

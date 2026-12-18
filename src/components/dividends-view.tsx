@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
+  deriveAcquisitionFxRates,
   estimateHoldingDividend,
   evaluateHolding,
   formatCurrencyMasked,
@@ -15,6 +16,7 @@ import {
   formatQuantity,
   getDividendSymbolKey,
   getEstimatedDividendTaxRate,
+  getHoldingAcquisitionFxRate,
   isNisaAccount,
 } from "@/lib/format";
 import {
@@ -35,6 +37,7 @@ import type {
   Market,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { DividendGoalSimulator } from "./dividend-goal-simulator";
 
 type ActiveTab = "forecast" | "history";
 type ChartMode = "forecast" | "actual";
@@ -129,6 +132,7 @@ const MONTH_PRESETS: { label: string; months: number[] }[] = [
 export function DividendsView() {
   const {
     holdings,
+    trades,
     dividends,
     dividendForecasts,
     usdJpyRate,
@@ -263,6 +267,11 @@ export function DividendsView() {
     return map;
   }, [dividends]);
 
+  const derivedFxMap = useMemo(
+    () => deriveAcquisitionFxRates(trades),
+    [trades],
+  );
+
   // Enriched holding forecast rows
   const forecastRows = useMemo<ForecastRow[]>(() => {
     return scopedHoldings
@@ -271,7 +280,13 @@ export function DividendsView() {
         const forecast = dividendForecasts[symbolKey];
         const annualPerShare = forecast?.annualDividendPerShare ?? 0;
         const paymentMonths = forecast?.paymentMonths ?? [];
-        const est = estimateHoldingDividend(holding, annualPerShare, usdJpyRate);
+        const acqFx = getHoldingAcquisitionFxRate(holding, derivedFxMap);
+        const est = estimateHoldingDividend(
+          holding,
+          annualPerShare,
+          usdJpyRate,
+          acqFx?.rate,
+        );
         return {
           holding,
           symbolKey,
@@ -291,7 +306,13 @@ export function DividendsView() {
         };
       })
       .sort((a, b) => b.annualNetJpy - a.annualNetJpy);
-  }, [scopedHoldings, dividendForecasts, usdJpyRate, actualBySymbolKey]);
+  }, [
+    scopedHoldings,
+    dividendForecasts,
+    usdJpyRate,
+    derivedFxMap,
+    actualBySymbolKey,
+  ]);
 
   // Portfolio-wide dividend KPIs
   const kpis = useMemo(() => {
@@ -304,7 +325,8 @@ export function DividendsView() {
     for (const row of forecastRows) {
       annualGrossJpy += row.annualGrossJpy;
       annualNetJpy += row.annualNetJpy;
-      const val = evaluateHolding(row.holding, usdJpyRate);
+      const acqFx = getHoldingAcquisitionFxRate(row.holding, derivedFxMap);
+      const val = evaluateHolding(row.holding, usdJpyRate, acqFx?.rate);
       totalCostJpy += val.costJpy;
       totalMarketJpy += val.marketValueJpy;
       if (row.annualPerShare > 0) configuredCount += 1;
@@ -336,7 +358,7 @@ export function DividendsView() {
       latestYear,
       latestYearActualJpy,
     };
-  }, [forecastRows, usdJpyRate, scopedDividends, availableYears]);
+  }, [forecastRows, derivedFxMap, usdJpyRate, scopedDividends, availableYears]);
 
   // Monthly breakdown for chart (1..12)
   const monthlyData = useMemo(() => {
@@ -1166,6 +1188,14 @@ export function DividendsView() {
           </div>
         </div>
       </div>
+
+      {/* Dividend Goal Milestone & Future DRIP Simulator */}
+      <DividendGoalSimulator
+        annualNetJpy={kpis.annualNetJpy}
+        marketYieldNet={kpis.marketYieldNet}
+        scopedDividends={scopedDividends}
+        privacyMode={privacyMode}
+      />
 
       {/* Monthly Bar Chart Card */}
       <section className="rounded-xl border border-hairline bg-card p-4 shadow-2xs sm:p-5">
