@@ -537,6 +537,10 @@ interface PortfolioContextValue extends PortfolioState {
   upsertSymbolNote: (note: SymbolNote) => void;
   deleteSymbolNote: (symbolKey: string) => void;
   upsertShareholderBenefit: (benefit: ShareholderBenefit) => void;
+  mergeShareholderBenefits: (
+    benefits: ShareholderBenefit[],
+    options?: { overwriteManual?: boolean },
+  ) => { appliedCount: number; skippedManualCount: number };
   deleteShareholderBenefit: (symbolKey: string) => void;
   addStockSplit: (symbolKey: string, split: StockSplitEvent) => void;
   deleteStockSplit: (symbolKey: string, splitId: string) => void;
@@ -997,6 +1001,40 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     }
     writeClientState({ ...current, shareholderBenefits: next });
   }, []);
+
+  const mergeShareholderBenefits = useCallback(
+    (
+      benefits: ShareholderBenefit[],
+      options: { overwriteManual?: boolean } = {},
+    ): { appliedCount: number; skippedManualCount: number } => {
+      const overwriteManual = options.overwriteManual === true;
+      const current = readClientState();
+      const next = { ...current.shareholderBenefits };
+      let appliedCount = 0;
+      let skippedManualCount = 0;
+
+      for (const benefit of benefits) {
+        const existing = next[benefit.symbolKey];
+        if (existing && !overwriteManual && existing.source !== "auto") {
+          skippedManualCount += 1;
+          continue;
+        }
+        next[benefit.symbolKey] = {
+          ...benefit,
+          description: benefit.description.trim(),
+          longTermCondition: benefit.longTermCondition?.trim() || undefined,
+          source: benefit.source ?? "auto",
+        };
+        appliedCount += 1;
+      }
+
+      if (appliedCount > 0) {
+        writeClientState({ ...current, shareholderBenefits: next });
+      }
+      return { appliedCount, skippedManualCount };
+    },
+    [],
+  );
 
   const deleteShareholderBenefit = useCallback((symbolKey: string) => {
     const current = readClientState();
@@ -1693,6 +1731,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       upsertSymbolNote,
       deleteSymbolNote,
       upsertShareholderBenefit,
+      mergeShareholderBenefits,
       deleteShareholderBenefit,
       addStockSplit,
       deleteStockSplit,
@@ -1740,6 +1779,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       upsertSymbolNote,
       deleteSymbolNote,
       upsertShareholderBenefit,
+      mergeShareholderBenefits,
       deleteShareholderBenefit,
       addStockSplit,
       deleteStockSplit,
