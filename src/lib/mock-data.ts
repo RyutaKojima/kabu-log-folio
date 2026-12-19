@@ -4,6 +4,7 @@ import type {
   Holding,
   ImportHistoryItem,
   PortfolioSnapshotPoint,
+  ShareholderBenefit,
   SymbolNote,
   Trade,
   WatchlistItem,
@@ -132,6 +133,18 @@ export const INITIAL_SYMBOL_NOTES: Record<string, SymbolNote> = {
     symbolKey: "VOO",
     thesis: "新NISA成長投資枠のコア資産として長期ガチホ方針。",
     updatedAt: "2026-12-02",
+  },
+};
+
+export const INITIAL_SHAREHOLDER_BENEFITS: Record<string, ShareholderBenefit> = {
+  "9432": {
+    symbolKey: "9432",
+    annualValueJpy: 1500,
+    rightsMonths: [3],
+    description: "dポイント 1,500pt（2年以上継続保有）",
+    minShares: 100,
+    longTermCondition: "5年以上継続保有で3,000pt",
+    updatedAt: "2026-12-01",
   },
 };
 

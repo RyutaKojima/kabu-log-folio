@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
@@ -20,7 +20,14 @@ import {
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { usePersistentState } from "@/lib/use-persistent-state";
-import type { Currency, Holding, Market, Trade } from "@/lib/types";
+import type {
+  Currency,
+  Holding,
+  Market,
+  StockSplitEvent,
+  Trade,
+} from "@/lib/types";
+import { SplitEventsEditor } from "./split-events-editor";
 import { StockPriceChart } from "./stock-price-chart";
 
 interface ChartSymbolOption {
@@ -63,6 +70,9 @@ export function ChartsView() {
   const [highlightedTradeId, setHighlightedTradeId] = useState<string | null>(
     null,
   );
+  const [autoSplitsByKey, setAutoSplitsByKey] = useState<
+    Record<string, StockSplitEvent[]>
+  >({});
 
   // Build unified symbol list from current holdings + trade-only (sold) symbols
   const symbolOptions = useMemo<ChartSymbolOption[]>(() => {
@@ -209,6 +219,21 @@ export function ChartsView() {
       null
     );
   }, [symbolOptions, filteredOptions, selectedKey]);
+
+  const selectedOptionKey = selectedOption?.key ?? null;
+  const handleSplitsDetected = useCallback(
+    (splits: StockSplitEvent[]) => {
+      if (!selectedOptionKey) return;
+      setAutoSplitsByKey((prev) => {
+        const existing = prev[selectedOptionKey] ?? [];
+        const sigPrev = existing.map((s) => `${s.id}:${s.date}:${s.ratio}`).join("|");
+        const sigNext = splits.map((s) => `${s.id}:${s.date}:${s.ratio}`).join("|");
+        if (sigPrev === sigNext) return prev;
+        return { ...prev, [selectedOptionKey]: splits };
+      });
+    },
+    [selectedOptionKey],
+  );
 
   const selectedDividendSummary = useMemo(() => {
     if (!selectedOption) return null;
@@ -619,9 +644,18 @@ export function ChartsView() {
                         trade && prev !== trade.id ? trade.id : null,
                       )
                     }
+                    onSplitsDetected={handleSplitsDetected}
                   />
                 </div>
               </section>
+
+              {/* Stock Split / Reverse Split Events Editor */}
+              <SplitEventsEditor
+                symbolKey={selectedOption.key}
+                symbol={selectedOption.symbol}
+                market={selectedOption.market}
+                autoSplits={autoSplitsByKey[selectedOption.key]}
+              />
 
               {/* Trades Timeline linked to Chart */}
               <section className="rounded-xl border border-hairline bg-card p-4 shadow-2xs sm:p-5">

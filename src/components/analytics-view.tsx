@@ -21,17 +21,20 @@ import {
   getHoldingAcquisitionFxRate,
   isNisaAccount,
 } from "@/lib/format";
+import { resolveFundCode } from "@/lib/fund-nav";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
   BenchmarkId,
   Holding,
+  Market,
   PortfolioHistoryApiResponse,
   PortfolioHistoryRange,
   PortfolioSnapshotPoint,
   SimpleClosePoint,
   Trade,
 } from "@/lib/types";
+import { EventsCalendarCard } from "./events-calendar-card";
 import { TradePerformanceCard } from "./trade-performance-card";
 
 const CLIENT_BOOT_YEAR =
@@ -219,8 +222,19 @@ function buildHybridSeries(
 
       let priceNative: number;
       if (h.market === "FUND") {
-        const startEst = h.avgCost > 0 ? h.avgCost : h.currentPrice;
-        priceNative = startEst + (h.currentPrice - startEst) * progress;
+        const fundCode = resolveFundCode(h);
+        const histClose = fundCode
+          ? findCloseOnOrBefore(
+              apiData?.stockSeries[`FUND|${fundCode}`],
+              date,
+            )
+          : null;
+        if (histClose !== null) {
+          priceNative = histClose;
+        } else {
+          const startEst = h.avgCost > 0 ? h.avgCost : h.currentPrice;
+          priceNative = startEst + (h.currentPrice - startEst) * progress;
+        }
       } else {
         const sKey = `${h.market}|${h.symbol.trim().toUpperCase()}`;
         const histClose = findCloseOnOrBefore(
@@ -338,9 +352,17 @@ export function AnalyticsView() {
 
   const stockSymbolsKey = useMemo(() => {
     const seen = new Set<string>();
-    const list: Array<{ symbol: string; market: "JP" | "US" }> = [];
+    const list: Array<{ symbol: string; market: Market }> = [];
     for (const h of holdings) {
-      if ((h.market === "JP" || h.market === "US") && h.symbol.trim()) {
+      if (h.market === "FUND") {
+        const fundCode = resolveFundCode(h);
+        if (!fundCode) continue;
+        const k = `FUND|${fundCode}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          list.push({ symbol: fundCode, market: "FUND" });
+        }
+      } else if ((h.market === "JP" || h.market === "US") && h.symbol.trim()) {
         const sym = h.symbol.trim().toUpperCase();
         const k = `${h.market}|${sym}`;
         if (!seen.has(k)) {
@@ -355,7 +377,7 @@ export function AnalyticsView() {
   useEffect(() => {
     const parsedSymbols = JSON.parse(stockSymbolsKey) as Array<{
       symbol: string;
-      market: "JP" | "US";
+      market: Market;
     }>;
     let cancelled = false;
 
@@ -999,6 +1021,12 @@ export function AnalyticsView() {
             className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
           >
             トレード成績・タグ
+          </a>
+          <a
+            href="#section-events-calendar"
+            className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
+          >
+            権利落ち・決算カレンダー
           </a>
         </div>
       </div>
@@ -2074,6 +2102,11 @@ export function AnalyticsView() {
       {/* SECTION 4: Trade Win Rate, Profit Factor & Strategy Tag Analytics */}
       <div id="section-trade-stats">
         <TradePerformanceCard trades={trades} privacyMode={privacyMode} />
+      </div>
+
+      {/* SECTION 5: Earnings, Ex-Dividend & Shareholder Benefit Rights Calendar */}
+      <div id="section-events-calendar">
+        <EventsCalendarCard />
       </div>
     </div>
   );

@@ -8,8 +8,17 @@ import {
   formatDateJP,
   formatPercent,
   formatQuantity,
+  getDividendSymbolKey,
 } from "@/lib/format";
+import { resolveFundCode } from "@/lib/fund-nav";
+import { usePortfolio } from "@/lib/portfolio-context";
 import { buildAnchoredPriceSeries } from "@/lib/price-series";
+import {
+  adjustTradeForSplits,
+  formatSplitRatioLabel,
+  mergeSplitEvents,
+  type SplitAdjustedTrade,
+} from "@/lib/stock-splits";
 import type {
   Currency,
   DataMode,
@@ -17,6 +26,7 @@ import type {
   PriceHistoryRange,
   PriceHistoryResponse,
   PricePoint,
+  StockSplitEvent,
   Trade,
 } from "@/lib/types";
 
@@ -199,10 +209,12 @@ export interface StockPriceChartProps {
   defaultRange?: PriceHistoryRange;
   highlightedTradeId?: string | null;
   onSelectTrade?: (trade: Trade | null) => void;
+  onSplitsDetected?: (splits: StockSplitEvent[]) => void;
 }
 
 export function StockPriceChart({
   symbol,
+  name,
   market,
   currency,
   currentPrice,
@@ -214,7 +226,9 @@ export function StockPriceChart({
   defaultRange = "1y",
   highlightedTradeId = null,
   onSelectTrade,
+  onSplitsDetected,
 }: StockPriceChartProps) {
+  const { stockSplits } = usePortfolio();
   const gradientId = useId();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const svgRectRef = useRef<{ left: number; width: number } | null>(null);
@@ -227,6 +241,7 @@ export function StockPriceChart({
   const [showTrades, setShowTrades] = useState(true);
   const [showMa, setShowMa] = useState(false);
   const [showVolume, setShowVolume] = useState(false);
+  const [applySplitAdjustment, setApplySplitAdjustment] = useState(true);
   const [preferLiveInSample, setPreferLiveInSample] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
   const [fetchResult, setFetchResult] = useState<{
@@ -247,11 +262,20 @@ export function StockPriceChart({
     return min;
   }, [trades]);
 
-  const canFetchLive = market !== "FUND" && Boolean(symbol.trim());
+  const resolvedFetchSymbol = useMemo(() => {
+    if (market === "FUND") {
+      return resolveFundCode({ market, symbol, name });
+    }
+    const trimmed = symbol.trim().toUpperCase();
+    return trimmed || null;
+  }, [market, symbol, name]);
+
+  const canFetchLive = Boolean(resolvedFetchSymbol);
+  const fetchSymbolParam = resolvedFetchSymbol ?? "";
   const shouldFetchLive =
     canFetchLive && (dataMode === "real" || preferLiveInSample);
   const earliestKey = range === "all" ? earliestTradeDate : "";
-  const cacheKey = `${symbol.toUpperCase()}|${market}|${range}|${earliestKey}`;
+  const cacheKey = `${fetchSymbolParam}|${market}|${range}|${earliestKey}`;
   const requestKey = `${cacheKey}|${retryToken}`;
   const cachedLive =
     shouldFetchLive && retryToken === 0
@@ -259,11 +283,11 @@ export function StockPriceChart({
       : null;
 
   useEffect(() => {
-    if (!shouldFetchLive || cachedLive) return;
+    if (!shouldFetchLive || cachedLive || !fetchSymbolParam) return;
 
     const controller = new AbortController();
     const params = new URLSearchParams({
-      symbol,
+      symbol: fetchSymbolParam,
       market,
       range,
     });
@@ -304,7 +328,7 @@ export function StockPriceChart({
   }, [
     shouldFetchLive,
     cachedLive,
-    symbol,
+    fetchSymbolParam,
     market,
     range,
     earliestTradeDate,
@@ -328,7 +352,7 @@ export function StockPriceChart({
         ? "simulated"
         : "trades_only";
     return buildAnchoredPriceSeries({
-      symbol: symbol || "FUND",
+      symbol: symbol || resolvedFetchSymbol || "FUND",
       market,
       currency,
       currentPrice,
@@ -337,8 +361,8 @@ export function StockPriceChart({
       range,
       mode,
       note:
-        market === "FUND"
-          ? "投資信託は外部株価APIの対象外のため、売買単価と現在値（基準価額）ベースで表示しています。"
+        market === "FUND" && !resolvedFetchSymbol
+          ? "投信協会コード（8桁）が未設定のため、売買単価と現在値（基準価額）ベースで表示しています。"
           : liveError
             ? `市場データを取得できなかったため（${liveError}）、売買単価と現在値ベースで表示しています。`
             : undefined,
@@ -347,6 +371,7 @@ export function StockPriceChart({
     dataMode,
     preferLiveInSample,
     symbol,
+    resolvedFetchSymbol,
     market,
     currency,
     currentPrice,
@@ -357,6 +382,32 @@ export function StockPriceChart({
   ]);
 
   const series = liveData ?? fallbackSeries;
+  const symbolKey = useMemo(
+    () => getDividendSymbolKey({ market, symbol, name }),
+    [market, symbol, name],
+  );
+  const mergedSplits = useMemo<StockSplitEvent[]>(() => {
+    if (market === "FUND") return [];
+    return mergeSplitEvents(series.splits, stockSplits[symbolKey]);
+  }, [market, series.splits, stockSplits, symbolKey]);
+
+  useEffect(() => {
+    if (!onSplitsDetected) return;
+    onSplitsDetected(series.splits ?? []);
+  }, [onSplitsDetected, series.splits]);
+  const effectiveSplits = useMemo(
+    () => (applySplitAdjustment ? mergedSplits : []),
+    [applySplitAdjustment, mergedSplits],
+  );
+  const adjustedTradesMap = useMemo(() => {
+    const map = new Map<string, SplitAdjustedTrade>();
+    if (effectiveSplits.length === 0) return map;
+    for (const t of trades) {
+      map.set(t.id, adjustTradeForSplits(t, effectiveSplits));
+    }
+    return map;
+  }, [trades, effectiveSplits]);
+
   const points = series.points;
   const supportsOhlc = useMemo(() => hasOhlcData(points), [points]);
   const supportsVolume = useMemo(() => hasVolumeData(points), [points]);
@@ -418,8 +469,9 @@ export function StockPriceChart({
     }
     if (showTrades) {
       for (const t of visibleTrades) {
-        minPrice = Math.min(minPrice, t.price);
-        maxPrice = Math.max(maxPrice, t.price);
+        const plotPrice = adjustedTradesMap.get(t.id)?.adjustedPrice ?? t.price;
+        minPrice = Math.min(minPrice, plotPrice);
+        maxPrice = Math.max(maxPrice, plotPrice);
       }
     }
 
@@ -436,6 +488,13 @@ export function StockPriceChart({
     const xOfTs = (ts: number) => padLeft + ((ts - minTs) / tsSpan) * plotW;
     const yOfPrice = (price: number) =>
       padTop + (1 - (price - yMin) / ySpan) * plotH;
+
+    const visibleSplits = mergedSplits
+      .map((s) => {
+        const ts = toTimestamp(s.date);
+        return { ...s, ts, x: xOfTs(ts), label: formatSplitRatioLabel(s.ratio) };
+      })
+      .filter((s) => s.ts >= minTs && s.ts <= maxTs);
 
     const plottedPoints = points.map((p, idx) => ({
       ...p,
@@ -529,11 +588,13 @@ export function StockPriceChart({
 
     const plottedTrades: PlottedTrade[] = visibleTrades.map((trade) => {
       const ts = toTimestamp(trade.tradeDate);
+      const plotPrice =
+        adjustedTradesMap.get(trade.id)?.adjustedPrice ?? trade.price;
       return {
         trade,
         ts,
         x: xOfTs(ts),
-        y: yOfPrice(trade.price),
+        y: yOfPrice(plotPrice),
       };
     });
 
@@ -560,6 +621,7 @@ export function StockPriceChart({
       yMax,
       maxVolume,
       yOfPrice,
+      visibleSplits,
       plottedPoints,
       linePath,
       areaPath,
@@ -589,6 +651,8 @@ export function StockPriceChart({
     plotW,
     plotH,
     compact,
+    adjustedTradesMap,
+    mergedSplits,
   ]);
 
   const activeClusterTrades = useMemo<Trade[]>(() => {
@@ -940,6 +1004,48 @@ export function StockPriceChart({
             </text>
           </g>
         )}
+        {/* Stock Split Vertical Lines & Badges */}
+        {computed.visibleSplits.map((s) => {
+          const pillW = Math.max(54, s.label.length * 7.5 + 12);
+          const pillX = Math.max(
+            padLeft,
+            Math.min(width - padRight - pillW, s.x - pillW / 2),
+          );
+          return (
+            <g key={s.id} pointerEvents="none">
+              <line
+                x1={s.x}
+                y1={padTop}
+                x2={s.x}
+                y2={effectiveShowVolume ? volumeTop + volumeBandH : padTop + plotH}
+                stroke="#d97706"
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+                strokeOpacity={0.75}
+              />
+              <rect
+                x={pillX}
+                y={padTop - 16}
+                width={pillW}
+                height={14}
+                rx={4}
+                fill="#fef3c7"
+                stroke="#f59e0b"
+                strokeWidth={0.8}
+              />
+              <text
+                x={pillX + pillW / 2}
+                y={padTop - 6}
+                textAnchor="middle"
+                fontSize={8.5}
+                fontWeight={700}
+                fill="#92400e"
+              >
+                {s.label}
+              </text>
+            </g>
+          );
+        })}
       </>
     );
   }, [
@@ -951,6 +1057,7 @@ export function StockPriceChart({
     effectiveShowVolume,
     volumeTop,
     volumeBandH,
+    plotH,
     effectiveChartStyle,
     avgCostY,
     avgCost,
@@ -1037,7 +1144,7 @@ export function StockPriceChart({
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span
             className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium ${
-              series.source === "yahoo"
+              series.source === "yahoo" || series.source === "fund_nav"
                 ? "border-emerald-200 bg-gain-bg text-gain"
                 : "border-hairline bg-subtle text-ink-secondary"
             }`}
@@ -1159,6 +1266,17 @@ export function StockPriceChart({
                 className="h-3.5 w-3.5 rounded accent-brand"
               />
               <span>出来高</span>
+            </label>
+          )}
+          {mergedSplits.length > 0 && (
+            <label className="inline-flex cursor-pointer items-center gap-1 text-amber-800 select-none">
+              <input
+                type="checkbox"
+                checked={applySplitAdjustment}
+                onChange={(e) => setApplySplitAdjustment(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-amber-600"
+              />
+              <span>分割補正</span>
             </label>
           )}
         </div>
@@ -1337,37 +1455,52 @@ export function StockPriceChart({
               この付近の売買記録（{calloutTrades.length}件）
             </div>
           )}
-          {calloutTrades.map((t) => (
-            <div
-              key={t.id}
-              className="flex flex-wrap items-center justify-between gap-2 py-0.5"
-            >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                    t.side === "BUY"
-                      ? "bg-gain text-white"
-                      : "bg-loss text-white"
-                  }`}
-                >
-                  {SIDE_LABELS[t.side]}
-                </span>
-                <span className="tabular-nums font-semibold text-ink">
-                  {formatDateJP(t.tradeDate)}
-                </span>
-                <span className="tabular-nums font-medium text-ink">
-                  {formatQuantity(t.quantity, t.market)} ×{" "}
-                  {formatCurrency(t.price, t.currency)}
-                </span>
-                <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-secondary">
-                  {ACCOUNT_LABELS[t.accountType]}
-                </span>
+          {calloutTrades.map((t) => {
+            const adj = adjustedTradesMap.get(t.id);
+            const hasSplitAdj = Boolean(adj && Math.abs(adj.factor - 1) > 0.001);
+            return (
+              <div
+                key={t.id}
+                className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      t.side === "BUY"
+                        ? "bg-gain text-white"
+                        : "bg-loss text-white"
+                    }`}
+                  >
+                    {SIDE_LABELS[t.side]}
+                  </span>
+                  <span className="tabular-nums font-semibold text-ink">
+                    {formatDateJP(t.tradeDate)}
+                  </span>
+                  {hasSplitAdj && adj ? (
+                    <span className="tabular-nums font-medium text-ink">
+                      補正後 {formatQuantity(adj.adjustedQuantity, t.market)} ×{" "}
+                      {formatCurrency(adj.adjustedPrice, t.currency)}
+                      <span className="ml-1 text-[11px] font-normal text-ink-muted">
+                        （約定時 {formatQuantity(t.quantity, t.market)} ×{" "}
+                        {formatCurrency(t.price, t.currency)}）
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="tabular-nums font-medium text-ink">
+                      {formatQuantity(t.quantity, t.market)} ×{" "}
+                      {formatCurrency(t.price, t.currency)}
+                    </span>
+                  )}
+                  <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                    {ACCOUNT_LABELS[t.accountType]}
+                  </span>
+                </div>
+                {t.memo && (
+                  <span className="text-[11px] text-ink-secondary">{t.memo}</span>
+                )}
               </div>
-              {t.memo && (
-                <span className="text-[11px] text-ink-secondary">{t.memo}</span>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

@@ -24,10 +24,12 @@ import {
   INITIAL_DIVIDEND_FORECASTS,
   INITIAL_HOLDINGS,
   INITIAL_IMPORT_HISTORY,
+  INITIAL_SHAREHOLDER_BENEFITS,
   INITIAL_SYMBOL_NOTES,
   INITIAL_TRADES,
   INITIAL_WATCHLIST,
 } from "./mock-data";
+import { resolveFundCode } from "./fund-nav";
 import {
   deleteGenerationSnapshot,
   saveGenerationSnapshot,
@@ -48,6 +50,9 @@ import type {
   NisaQuotaConfig,
   PortfolioBackupPayload,
   PortfolioSnapshotPoint,
+  ShareholderBenefit,
+  StockSplitEvent,
+  SymbolEventOverride,
   SymbolNote,
   ThemeMode,
   Trade,
@@ -64,6 +69,9 @@ interface PortfolioState {
   dividends: DividendRecord[];
   dividendForecasts: Record<string, DividendForecast>;
   symbolNotes: Record<string, SymbolNote>;
+  shareholderBenefits: Record<string, ShareholderBenefit>;
+  stockSplits: Record<string, StockSplitEvent[]>;
+  symbolEvents: Record<string, SymbolEventOverride>;
   watchlist: WatchlistItem[];
   dailySnapshots: PortfolioSnapshotPoint[];
   nisaConfig: NisaQuotaConfig;
@@ -86,6 +94,9 @@ const DEFAULT_STATE: PortfolioState = {
   dividends: INITIAL_DIVIDENDS,
   dividendForecasts: INITIAL_DIVIDEND_FORECASTS,
   symbolNotes: INITIAL_SYMBOL_NOTES,
+  shareholderBenefits: INITIAL_SHAREHOLDER_BENEFITS,
+  stockSplits: {},
+  symbolEvents: {},
   watchlist: INITIAL_WATCHLIST,
   dailySnapshots: INITIAL_DAILY_SNAPSHOTS,
   nisaConfig: {},
@@ -186,6 +197,9 @@ function buildBackupPayloadFromState(
       dividends: current.dividends,
       dividendForecasts: current.dividendForecasts,
       symbolNotes: current.symbolNotes,
+      shareholderBenefits: current.shareholderBenefits,
+      stockSplits: current.stockSplits,
+      symbolEvents: current.symbolEvents,
       watchlist: current.watchlist,
       dailySnapshots: current.dailySnapshots,
       nisaConfig: current.nisaConfig,
@@ -274,6 +288,29 @@ function readClientState(): PortfolioState {
           ? INITIAL_SYMBOL_NOTES
           : {};
 
+    const shareholderBenefits =
+      parsed.shareholderBenefits &&
+      typeof parsed.shareholderBenefits === "object" &&
+      !Array.isArray(parsed.shareholderBenefits)
+        ? parsed.shareholderBenefits
+        : dataMode === "sample"
+          ? INITIAL_SHAREHOLDER_BENEFITS
+          : {};
+
+    const stockSplits =
+      parsed.stockSplits &&
+      typeof parsed.stockSplits === "object" &&
+      !Array.isArray(parsed.stockSplits)
+        ? parsed.stockSplits
+        : {};
+
+    const symbolEvents =
+      parsed.symbolEvents &&
+      typeof parsed.symbolEvents === "object" &&
+      !Array.isArray(parsed.symbolEvents)
+        ? parsed.symbolEvents
+        : {};
+
     const watchlist = Array.isArray(parsed.watchlist)
       ? parsed.watchlist
       : dataMode === "sample"
@@ -313,6 +350,9 @@ function readClientState(): PortfolioState {
       dividends,
       dividendForecasts,
       symbolNotes,
+      shareholderBenefits,
+      stockSplits,
+      symbolEvents,
       watchlist,
       dailySnapshots,
       nisaConfig,
@@ -446,6 +486,12 @@ interface PortfolioContextValue extends PortfolioState {
   deleteTrade: (tradeId: string) => void;
   upsertSymbolNote: (note: SymbolNote) => void;
   deleteSymbolNote: (symbolKey: string) => void;
+  upsertShareholderBenefit: (benefit: ShareholderBenefit) => void;
+  deleteShareholderBenefit: (symbolKey: string) => void;
+  addStockSplit: (symbolKey: string, split: StockSplitEvent) => void;
+  deleteStockSplit: (symbolKey: string, splitId: string) => void;
+  upsertSymbolEvent: (ev: SymbolEventOverride) => void;
+  deleteSymbolEvent: (symbolKey: string) => void;
   addWatchlistItem: (item: WatchlistItem) => void;
   updateWatchlistItem: (item: WatchlistItem) => void;
   deleteWatchlistItem: (id: string) => void;
@@ -614,10 +660,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
       let updatedHoldingsCount = 0;
       const nextHoldings = current.holdings.map((h) => {
-        if (h.market === "FUND" || !h.symbol.trim()) return h;
-        const matched = quoteByKey.get(
-          `${h.market}|${h.symbol.trim().toUpperCase()}`,
-        );
+        const lookupSymbol =
+          h.market === "FUND"
+            ? resolveFundCode(h)
+            : h.symbol.trim().toUpperCase();
+        if (!lookupSymbol) return h;
+        const matched = quoteByKey.get(`${h.market}|${lookupSymbol}`);
         if (!matched || typeof matched.price !== "number") return h;
         updatedHoldingsCount += 1;
         return {
@@ -634,10 +682,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
       let updatedWatchlistCount = 0;
       const nextWatchlist = current.watchlist.map((w) => {
-        if (w.market === "FUND" || !w.symbol.trim()) return w;
-        const matched = quoteByKey.get(
-          `${w.market}|${w.symbol.trim().toUpperCase()}`,
-        );
+        const lookupSymbol =
+          w.market === "FUND"
+            ? resolveFundCode(w)
+            : w.symbol.trim().toUpperCase();
+        if (!lookupSymbol) return w;
+        const matched = quoteByKey.get(`${w.market}|${lookupSymbol}`);
         if (!matched || typeof matched.price !== "number") return w;
         updatedWatchlistCount += 1;
         return {
@@ -866,6 +916,91 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ...current,
       symbolNotes: nextNotes,
     });
+  }, []);
+
+  const upsertShareholderBenefit = useCallback((benefit: ShareholderBenefit) => {
+    const current = readClientState();
+    const hasContent =
+      Boolean(benefit.description.trim()) ||
+      (Number.isFinite(benefit.annualValueJpy) && benefit.annualValueJpy > 0) ||
+      benefit.rightsMonths.length > 0;
+    const next = { ...current.shareholderBenefits };
+    if (hasContent) {
+      next[benefit.symbolKey] = {
+        ...benefit,
+        description: benefit.description.trim(),
+        longTermCondition: benefit.longTermCondition?.trim() || undefined,
+      };
+    } else {
+      delete next[benefit.symbolKey];
+    }
+    writeClientState({ ...current, shareholderBenefits: next });
+  }, []);
+
+  const deleteShareholderBenefit = useCallback((symbolKey: string) => {
+    const current = readClientState();
+    const next = { ...current.shareholderBenefits };
+    delete next[symbolKey];
+    writeClientState({ ...current, shareholderBenefits: next });
+  }, []);
+
+  const addStockSplit = useCallback(
+    (symbolKey: string, split: StockSplitEvent) => {
+      const current = readClientState();
+      const existing = current.stockSplits[symbolKey] ?? [];
+      const nextList = [
+        ...existing.filter((s) => s.id !== split.id && s.date !== split.date),
+        split,
+      ].sort((a, b) => a.date.localeCompare(b.date));
+      writeClientState({
+        ...current,
+        stockSplits: {
+          ...current.stockSplits,
+          [symbolKey]: nextList,
+        },
+      });
+    },
+    [],
+  );
+
+  const deleteStockSplit = useCallback((symbolKey: string, splitId: string) => {
+    const current = readClientState();
+    const existing = current.stockSplits[symbolKey] ?? [];
+    const nextList = existing.filter((s) => s.id !== splitId);
+    const nextMap = { ...current.stockSplits };
+    if (nextList.length > 0) {
+      nextMap[symbolKey] = nextList;
+    } else {
+      delete nextMap[symbolKey];
+    }
+    writeClientState({ ...current, stockSplits: nextMap });
+  }, []);
+
+  const upsertSymbolEvent = useCallback((ev: SymbolEventOverride) => {
+    const current = readClientState();
+    const hasContent =
+      Boolean(ev.nextEarningsDate?.trim()) ||
+      Boolean(ev.nextExDividendDate?.trim()) ||
+      Boolean(ev.memo?.trim());
+    const next = { ...current.symbolEvents };
+    if (hasContent) {
+      next[ev.symbolKey] = {
+        ...ev,
+        nextEarningsDate: ev.nextEarningsDate?.trim() || undefined,
+        nextExDividendDate: ev.nextExDividendDate?.trim() || undefined,
+        memo: ev.memo?.trim() || undefined,
+      };
+    } else {
+      delete next[ev.symbolKey];
+    }
+    writeClientState({ ...current, symbolEvents: next });
+  }, []);
+
+  const deleteSymbolEvent = useCallback((symbolKey: string) => {
+    const current = readClientState();
+    const next = { ...current.symbolEvents };
+    delete next[symbolKey];
+    writeClientState({ ...current, symbolEvents: next });
   }, []);
 
   const addWatchlistItem = useCallback((item: WatchlistItem) => {
@@ -1193,6 +1328,24 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         !Array.isArray(body.symbolNotes)
           ? (body.symbolNotes as Record<string, SymbolNote>)
           : {};
+      const nextBenefits =
+        body.shareholderBenefits &&
+        typeof body.shareholderBenefits === "object" &&
+        !Array.isArray(body.shareholderBenefits)
+          ? (body.shareholderBenefits as Record<string, ShareholderBenefit>)
+          : {};
+      const nextSplits =
+        body.stockSplits &&
+        typeof body.stockSplits === "object" &&
+        !Array.isArray(body.stockSplits)
+          ? (body.stockSplits as Record<string, StockSplitEvent[]>)
+          : {};
+      const nextEvents =
+        body.symbolEvents &&
+        typeof body.symbolEvents === "object" &&
+        !Array.isArray(body.symbolEvents)
+          ? (body.symbolEvents as Record<string, SymbolEventOverride>)
+          : {};
       const nextWatchlist = Array.isArray(body.watchlist)
         ? (body.watchlist as WatchlistItem[])
         : [];
@@ -1239,6 +1392,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         dividends: nextDividends,
         dividendForecasts: nextForecasts,
         symbolNotes: nextNotes,
+        shareholderBenefits: nextBenefits,
+        stockSplits: nextSplits,
+        symbolEvents: nextEvents,
         watchlist: nextWatchlist,
         dailySnapshots: nextSnapshots,
         nisaConfig: nextNisaConfig,
@@ -1355,6 +1511,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       dividends: [],
       dividendForecasts: {},
       symbolNotes: {},
+      shareholderBenefits: {},
+      stockSplits: {},
+      symbolEvents: {},
       watchlist: [],
       dailySnapshots: [],
       nisaConfig: {},
@@ -1402,6 +1561,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteTrade,
       upsertSymbolNote,
       deleteSymbolNote,
+      upsertShareholderBenefit,
+      deleteShareholderBenefit,
+      addStockSplit,
+      deleteStockSplit,
+      upsertSymbolEvent,
+      deleteSymbolEvent,
       addWatchlistItem,
       updateWatchlistItem,
       deleteWatchlistItem,
@@ -1443,6 +1608,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteTrade,
       upsertSymbolNote,
       deleteSymbolNote,
+      upsertShareholderBenefit,
+      deleteShareholderBenefit,
+      addStockSplit,
+      deleteStockSplit,
+      upsertSymbolEvent,
+      deleteSymbolEvent,
       addWatchlistItem,
       updateWatchlistItem,
       deleteWatchlistItem,

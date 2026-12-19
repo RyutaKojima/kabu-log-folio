@@ -21,6 +21,7 @@ import {
   getDividendSymbolKey,
   getHoldingAcquisitionFxRate,
 } from "@/lib/format";
+import { resolveFundCode } from "@/lib/fund-nav";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import type {
@@ -33,12 +34,18 @@ import type {
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
+import {
+  EMPTY_HOLDING_FORM,
+  HoldingFormModal,
+  type HoldingFormState,
+} from "./holding-form-modal";
 import { PortfolioAnalytics } from "./portfolio-analytics";
 import { StockPriceChart } from "./stock-price-chart";
 import {
   WatchlistPanel,
   computeWatchlistReachedCount,
 } from "./watchlist-panel";
+import { YutaiSection } from "./yutai-section";
 
 type HoldingsSectionTab = "holdings" | "watchlist";
 
@@ -48,59 +55,11 @@ type SortField =
   | "pnl"
   | "day_change"
   | "dividend_yield"
+  | "total_yield"
   | "weight"
   | "symbol";
 type SortDir = "desc" | "asc";
 type GroupMode = "account" | "symbol";
-
-const SECTOR_SUGGESTIONS = [
-  "情報・通信",
-  "テクノロジー",
-  "半導体",
-  "金融・銀行",
-  "商社・卸売",
-  "自動車・輸送機",
-  "ヘルスケア",
-  "生活必需品",
-  "一般消費財",
-  "資本財・サービス",
-  "素材・化学",
-  "エネルギー・資源",
-  "不動産・REIT",
-  "公益事業",
-  "インデックス（全世界）",
-  "インデックス（米国）",
-  "インデックス（国内）",
-  "高配当ETF",
-];
-
-interface HoldingFormState {
-  editingId: string | null;
-  market: Market;
-  accountType: AccountType;
-  symbol: string;
-  name: string;
-  quantity: string;
-  avgCost: string;
-  currentPrice: string;
-  avgFxRate: string;
-  sector: string;
-  dividendMethod: string;
-}
-
-const EMPTY_HOLDING_FORM: HoldingFormState = {
-  editingId: null,
-  market: "JP",
-  accountType: "NISA_GROWTH",
-  symbol: "",
-  name: "",
-  quantity: "",
-  avgCost: "",
-  currentPrice: "",
-  avgFxRate: "",
-  sector: "",
-  dividendMethod: "",
-};
 
 interface EnrichedHolding {
   holding: Holding;
@@ -120,6 +79,8 @@ interface EnrichedHolding {
   weight: number;
   annualDividendNetJpy: number;
   dividendYieldNet: number;
+  annualBenefitJpy: number;
+  totalYieldNet: number;
 }
 
 interface DisplayHoldingRow {
@@ -146,6 +107,8 @@ interface DisplayHoldingRow {
   weight: number;
   annualDividendNetJpy: number;
   dividendYieldNet: number;
+  annualBenefitJpy: number;
+  totalYieldNet: number;
   isAggregated: boolean;
 }
 
@@ -156,6 +119,7 @@ export function HoldingsView() {
     dividends,
     dividendForecasts,
     symbolNotes,
+    shareholderBenefits,
     watchlist,
     usdJpyRate,
     usdJpyPrevClose,
@@ -169,6 +133,8 @@ export function HoldingsView() {
     updateHolding,
     deleteHolding,
     upsertSymbolNote,
+    upsertShareholderBenefit,
+    deleteShareholderBenefit,
   } = usePortfolio();
 
   const [sectionTab, setSectionTab] = usePersistentState<HoldingsSectionTab>(
@@ -272,14 +238,25 @@ export function HoldingsView() {
               acqFxInfo?.rate,
             )
           : null;
+      const benefit = shareholderBenefits[key];
+      const annualBenefitJpy =
+        benefit && benefit.annualValueJpy > 0 ? benefit.annualValueJpy : 0;
+      const annualDividendNetJpy = divEst?.annualNetJpy ?? 0;
+      const dividendYieldNet = divEst?.yieldOnMarketNet ?? 0;
+      const totalYieldNet =
+        valuation.marketValueJpy > 0
+          ? (annualDividendNetJpy + annualBenefitJpy) / valuation.marketValueJpy
+          : 0;
       return {
         holding,
         ...valuation,
         dayPnlJpy: dayChange?.dayPnlJpy ?? null,
         dayChangeRatio: dayChange?.changeRatio ?? null,
         fxSource: acqFxInfo?.source,
-        annualDividendNetJpy: divEst?.annualNetJpy ?? 0,
-        dividendYieldNet: divEst?.yieldOnMarketNet ?? 0,
+        annualDividendNetJpy,
+        dividendYieldNet,
+        annualBenefitJpy,
+        totalYieldNet,
       };
     });
     const grandTotal = raw.reduce((sum, item) => sum + item.marketValueJpy, 0);
@@ -287,7 +264,14 @@ export function HoldingsView() {
       ...item,
       weight: grandTotal > 0 ? item.marketValueJpy / grandTotal : 0,
     }));
-  }, [holdings, derivedFxMap, usdJpyRate, usdJpyPrevClose, dividendForecasts]);
+  }, [
+    holdings,
+    derivedFxMap,
+    usdJpyRate,
+    usdJpyPrevClose,
+    dividendForecasts,
+    shareholderBenefits,
+  ]);
 
   const portfolioTotals = useMemo(() => {
     let totalValueJpy = 0;
@@ -420,6 +404,8 @@ export function HoldingsView() {
         weight: item.weight,
         annualDividendNetJpy: item.annualDividendNetJpy,
         dividendYieldNet: item.dividendYieldNet,
+        annualBenefitJpy: item.annualBenefitJpy,
+        totalYieldNet: item.totalYieldNet,
         isAggregated: false,
       }));
     } else {
@@ -486,6 +472,14 @@ export function HoldingsView() {
         const pnlRatio = costJpy > 0 ? pnlJpy / costJpy : 0;
         const dividendYieldNet =
           marketValueJpy > 0 ? annualDividendNetJpy / marketValueJpy : 0;
+        // Count shareholder benefit once per symbol even across multiple accounts
+        const benefit = shareholderBenefits[symKey];
+        const annualBenefitJpy =
+          benefit && benefit.annualValueJpy > 0 ? benefit.annualValueJpy : 0;
+        const totalYieldNet =
+          marketValueJpy > 0
+            ? (annualDividendNetJpy + annualBenefitJpy) / marketValueJpy
+            : 0;
         const effectiveAvgFxRate =
           primary.currency === "USD" && hasFxBreakdown && costNative > 0
             ? Number((costJpy / costNative).toFixed(2))
@@ -521,6 +515,8 @@ export function HoldingsView() {
           weight,
           annualDividendNetJpy,
           dividendYieldNet,
+          annualBenefitJpy,
+          totalYieldNet,
           isAggregated: items.length > 1,
         };
       });
@@ -541,6 +537,9 @@ export function HoldingsView() {
           break;
         case "dividend_yield":
           cmp = a.dividendYieldNet - b.dividendYieldNet;
+          break;
+        case "total_yield":
+          cmp = a.totalYieldNet - b.totalYieldNet;
           break;
         case "weight":
           cmp = a.weight - b.weight;
@@ -566,6 +565,7 @@ export function HoldingsView() {
     query,
     sortField,
     sortDir,
+    shareholderBenefits,
   ]);
 
   const selectedRow = useMemo(
@@ -776,8 +776,20 @@ export function HoldingsView() {
     try {
       const seen = new Set<string>();
       const items: { symbol: string; market: Market }[] = [];
+      let unresolvedFundCount = 0;
       for (const h of holdings) {
-        if ((h.market === "JP" || h.market === "US") && h.symbol.trim()) {
+        if (h.market === "FUND") {
+          const code = resolveFundCode(h);
+          if (code) {
+            const key = `FUND|${code}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              items.push({ symbol: code, market: "FUND" });
+            }
+          } else {
+            unresolvedFundCount += 1;
+          }
+        } else if (h.symbol.trim()) {
           const sym = h.symbol.trim().toUpperCase();
           const key = `${h.market}|${sym}`;
           if (!seen.has(key)) {
@@ -787,7 +799,16 @@ export function HoldingsView() {
         }
       }
       for (const w of watchlist) {
-        if ((w.market === "JP" || w.market === "US") && w.symbol.trim()) {
+        if (w.market === "FUND") {
+          const code = resolveFundCode(w);
+          if (code) {
+            const key = `FUND|${code}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              items.push({ symbol: code, market: "FUND" });
+            }
+          }
+        } else if (w.symbol.trim()) {
           const sym = w.symbol.trim().toUpperCase();
           const key = `${w.market}|${sym}`;
           if (!seen.has(key)) {
@@ -829,7 +850,7 @@ export function HoldingsView() {
           tone: "warn",
           text:
             items.length === 0
-              ? "更新対象の日本株・米国株がありません（投資信託の基準価額は自動更新の対象外です）。"
+              ? "更新対象の銘柄がありません（投信は8桁の投信協会コード設定済みまたは主要ファンドが自動更新対応）。"
               : "株価・為替の取得に失敗しました。しばらく経ってから再度お試しください。",
         });
       } else {
@@ -849,8 +870,8 @@ export function HoldingsView() {
         setQuoteStatusMsg({
           tone: failedCount > 0 ? "warn" : "ok",
           text: `${parts.join("・")}を最新値に更新しました${
-            portfolioTotals.fundCount > 0
-              ? "（投資信託はCSVまたは手動編集で更新）"
+            unresolvedFundCount > 0
+              ? `（コード未設定の投信${unresolvedFundCount}件は編集から8桁コードを設定可）`
               : ""
           }。`,
         });
@@ -1742,6 +1763,7 @@ export function HoldingsView() {
                 <option value="pnl_rate">損益率順</option>
                 <option value="day_change">前日比順</option>
                 <option value="dividend_yield">予想配当利回り順</option>
+                <option value="total_yield">総合利回り順（配当＋優待）</option>
                 <option value="weight">構成比順</option>
                 <option value="symbol">銘柄コード順</option>
               </select>
@@ -1897,6 +1919,14 @@ export function HoldingsView() {
                                 ノート
                               </span>
                             )}
+                            {row.annualBenefitJpy > 0 && (
+                              <span
+                                title="株主優待登録あり"
+                                className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                              >
+                                優待
+                              </span>
+                            )}
                           </div>
                           <div className="mt-1 font-medium text-ink">
                             {holding.name}
@@ -1980,10 +2010,16 @@ export function HoldingsView() {
                               }}
                             />
                           </div>
-                          {row.dividendYieldNet > 0 && (
+                          {row.annualBenefitJpy > 0 ? (
                             <div className="mt-1 text-[10px] font-semibold text-gain">
-                              利回り {formatPercent(row.dividendYieldNet, false)}
+                              総合 {formatPercent(row.totalYieldNet, false)}
                             </div>
+                          ) : (
+                            row.dividendYieldNet > 0 && (
+                              <div className="mt-1 text-[10px] font-semibold text-gain">
+                                利回り {formatPercent(row.dividendYieldNet, false)}
+                              </div>
+                            )
                           )}
                         </td>
                       </tr>
@@ -2035,10 +2071,16 @@ export function HoldingsView() {
                             {ACCOUNT_LABELS[acc]}
                           </span>
                         ))}
-                        {row.dividendYieldNet > 0 && (
-                          <span className="tabular-nums rounded bg-gain-bg px-1.5 py-0.5 text-[10px] font-semibold text-gain">
-                            配当 {formatPercent(row.dividendYieldNet, false)}
+                        {row.annualBenefitJpy > 0 ? (
+                          <span className="tabular-nums rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            優待込 {formatPercent(row.totalYieldNet, false)}
                           </span>
+                        ) : (
+                          row.dividendYieldNet > 0 && (
+                            <span className="tabular-nums rounded bg-gain-bg px-1.5 py-0.5 text-[10px] font-semibold text-gain">
+                              配当 {formatPercent(row.dividendYieldNet, false)}
+                            </span>
+                          )
                         )}
                         {hasNote && (
                           <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -2777,6 +2819,19 @@ export function HoldingsView() {
                 </div>
               )}
 
+              {selectedRow.primaryHolding.market === "JP" && (
+                <YutaiSection
+                  symbolKey={selectedSymKey}
+                  benefit={shareholderBenefits[selectedSymKey]}
+                  marketValueJpy={selectedRow.marketValueJpy}
+                  costJpy={selectedRow.costJpy}
+                  annualDividendNetJpy={selectedDividendInfo?.annualNetJpy ?? 0}
+                  privacyMode={privacyMode}
+                  onSave={upsertShareholderBenefit}
+                  onDelete={deleteShareholderBenefit}
+                />
+              )}
+
               <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
                 <div className="flex justify-between py-2.5">
                   <dt className="text-ink-muted">
@@ -2910,284 +2965,15 @@ export function HoldingsView() {
         </>
       )}
 
-      {/* Manual Holding Create / Edit Modal */}
-      {holdingModalOpen && (
-        <div
-          className="fixed inset-0 z-[60] flex items-end justify-center overscroll-contain sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="holding-form-title"
-          onClick={closeHoldingModal}
-        >
-          <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
-          <div
-            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-lg sm:rounded-2xl sm:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2
-                id="holding-form-title"
-                className="text-base font-bold text-ink"
-              >
-                {holdingForm.editingId
-                  ? "保有銘柄を編集"
-                  : "保有銘柄を手動追加"}
-              </h2>
-              <button
-                type="button"
-                onClick={closeHoldingModal}
-                aria-label="閉じる"
-                className="rounded-lg p-1 text-ink-muted hover:bg-subtle hover:text-ink"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveHoldingForm} className="mt-4 space-y-3.5 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    資産区分
-                  </label>
-                  <select
-                    value={holdingForm.market}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        market: e.target.value as Market,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  >
-                    <option value="JP">日本株 (JPY)</option>
-                    <option value="US">米国株 (USD)</option>
-                    <option value="FUND">投資信託 (JPY / 1万口)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    口座区分
-                  </label>
-                  <select
-                    value={holdingForm.accountType}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        accountType: e.target.value as AccountType,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  >
-                    <option value="NISA_GROWTH">NISA（成長投資枠）</option>
-                    <option value="NISA_TSUMITATE">NISA（つみたて）</option>
-                    <option value="SPECIFIC">特定口座</option>
-                    <option value="NISA_LEGACY">旧NISA</option>
-                    <option value="GENERAL">一般口座</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    コード / ティッカー
-                    {holdingForm.market === "FUND" && (
-                      <span className="ml-1 font-normal text-ink-muted">
-                        (任意)
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    type="text"
-                    value={holdingForm.symbol}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        symbol: e.target.value,
-                      }))
-                    }
-                    placeholder={
-                      holdingForm.market === "US"
-                        ? "例: AAPL"
-                        : holdingForm.market === "JP"
-                          ? "例: 7203"
-                          : "空欄可"
-                    }
-                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 font-mono text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-ink-secondary">
-                    銘柄名 / ファンド名 *
-                  </label>
-                  <input
-                    type="text"
-                    value={holdingForm.name}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        name: e.target.value,
-                      }))
-                    }
-                    placeholder="例: トヨタ自動車"
-                    required
-                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    {holdingForm.market === "FUND" ? "保有口数 *" : "保有株数 *"}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={holdingForm.quantity}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        quantity: e.target.value,
-                      }))
-                    }
-                    required
-                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    取得単価 ({holdingForm.market === "US" ? "USD" : "JPY"}) *
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={holdingForm.avgCost}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        avgCost: e.target.value,
-                      }))
-                    }
-                    required
-                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    {holdingForm.market === "FUND" ? "基準価額 *" : "現在値 *"}
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={holdingForm.currentPrice}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        currentPrice: e.target.value,
-                      }))
-                    }
-                    required
-                    className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block font-medium text-ink-secondary">
-                    セクター（構成比グラフ用・任意）
-                  </label>
-                  <input
-                    type="text"
-                    list="sector-suggestions"
-                    value={holdingForm.sector}
-                    onChange={(e) =>
-                      setHoldingForm((prev) => ({
-                        ...prev,
-                        sector: e.target.value,
-                      }))
-                    }
-                    placeholder="例: 金融・銀行 / テクノロジー"
-                    className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                  />
-                  <datalist id="sector-suggestions">
-                    {SECTOR_SUGGESTIONS.map((s) => (
-                      <option key={s} value={s} />
-                    ))}
-                  </datalist>
-                </div>
-
-                {holdingForm.market === "US" ? (
-                  <div>
-                    <label className="block font-medium text-ink-secondary">
-                      取得時為替レート (USD/JPY・任意)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="1"
-                      max="999"
-                      value={holdingForm.avgFxRate}
-                      onChange={(e) =>
-                        setHoldingForm((prev) => ({
-                          ...prev,
-                          avgFxRate: e.target.value,
-                        }))
-                      }
-                      placeholder={`例: ${usdJpyRate.toFixed(1)}`}
-                      className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <label className="block font-medium text-ink-secondary">
-                      分配金受取方法（任意）
-                    </label>
-                    <input
-                      type="text"
-                      value={holdingForm.dividendMethod}
-                      onChange={(e) =>
-                        setHoldingForm((prev) => ({
-                          ...prev,
-                          dividendMethod: e.target.value,
-                        }))
-                      }
-                      placeholder="例: 再投資 / 受取"
-                      className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {holdingFormError && (
-                <div className="rounded-lg bg-loss-bg px-3 py-2 text-xs font-medium text-loss">
-                  {holdingFormError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 border-t border-hairline pt-3">
-                <button
-                  type="button"
-                  onClick={closeHoldingModal}
-                  className="rounded-lg border border-hairline px-3.5 py-2 text-xs font-semibold text-ink-secondary hover:bg-subtle"
-                >
-                  キャンセル
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
-                >
-                  {holdingForm.editingId ? "変更を保存" : "保有を追加"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <HoldingFormModal
+        open={holdingModalOpen}
+        form={holdingForm}
+        error={holdingFormError}
+        usdJpyRate={usdJpyRate}
+        onChange={setHoldingForm}
+        onSubmit={handleSaveHoldingForm}
+        onClose={closeHoldingModal}
+      />
     </div>
   );
 }

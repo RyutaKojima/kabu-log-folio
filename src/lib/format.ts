@@ -463,3 +463,36 @@ export const TRADE_TAG_PRESETS: string[] = [
   "長期保有",
   "優待",
 ];
+
+export interface TotalYieldStats {
+  dividendYieldOnMarket: number;
+  dividendYieldOnCost: number;
+  benefitYieldOnMarket: number;
+  benefitYieldOnCost: number;
+  totalAnnualIncomeJpy: number;
+  totalYieldOnMarket: number;
+  totalYieldOnCost: number;
+}
+
+export function calculateTotalYieldStats(params: {
+  marketValueJpy: number;
+  costJpy: number;
+  annualDividendNetJpy: number;
+  annualBenefitJpy: number;
+}): TotalYieldStats {
+  const mv = Math.max(0, params.marketValueJpy);
+  const cost = Math.max(0, params.costJpy);
+  const div = Math.max(0, params.annualDividendNetJpy);
+  const benefit = Math.max(0, params.annualBenefitJpy);
+  const totalAnnualIncomeJpy = div + benefit;
+
+  return {
+    dividendYieldOnMarket: mv > 0 ? div / mv : 0,
+    dividendYieldOnCost: cost > 0 ? div / cost : 0,
+    benefitYieldOnMarket: mv > 0 ? benefit / mv : 0,
+    benefitYieldOnCost: cost > 0 ? benefit / cost : 0,
+    totalAnnualIncomeJpy,
+    totalYieldOnMarket: mv > 0 ? totalAnnualIncomeJpy / mv : 0,
+    totalYieldOnCost: cost > 0 ? totalAnnualIncomeJpy / cost : 0,
+  };
+}

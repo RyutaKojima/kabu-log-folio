@@ -1,10 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isValidJpFundCode } from "@/lib/fund-nav";
+import { fetchFundNavHistory } from "@/lib/fund-nav-server";
 import type {
   Currency,
   Market,
   PriceHistoryRange,
   PriceHistoryResponse,
   PricePoint,
+  StockSplitEvent,
 } from "@/lib/types";
 
 const RANGE_MAP: Record<
@@ -62,6 +65,16 @@ interface YahooChartJson {
           volume?: Array<number | null>;
         }>;
       };
+      events?: {
+        splits?: Record<
+          string,
+          {
+            date?: number;
+            numerator?: number;
+            denominator?: number;
+          }
+        >;
+      };
     }>;
     error?: {
       code?: string;
@@ -88,16 +101,51 @@ export async function GET(request: NextRequest) {
       ? rangeParam
       : "1y";
 
-  if (!symbol || market === "FUND") {
+  if (!symbol) {
     return NextResponse.json(
-      {
-        error:
-          market === "FUND"
-            ? "投資信託の基準価額推移は外部市場APIの対象外です。"
-            : "銘柄コードを指定してください。",
-      },
+      { error: "銘柄コードを指定してください。" },
       { status: 400 },
     );
+  }
+
+  if (market === "FUND") {
+    const fundCode = symbol.toUpperCase();
+    if (!isValidJpFundCode(fundCode)) {
+      return NextResponse.json(
+        {
+          error:
+            "投資信託の基準価額推移には8桁の投信協会コードが必要です。",
+        },
+        { status: 400 },
+      );
+    }
+    const points = await fetchFundNavHistory(
+      fundCode,
+      range,
+      earliestParam || undefined,
+    );
+    if (points.length < 2) {
+      return NextResponse.json(
+        {
+          error: `投資信託 ${fundCode} の基準価額推移を取得できませんでした。`,
+        },
+        { status: 404 },
+      );
+    }
+    const payload: PriceHistoryResponse = {
+      symbol: fundCode,
+      market,
+      currency: "JPY",
+      range,
+      source: "fund_nav",
+      sourceLabel: `投信基準価額 (${fundCode})`,
+      points,
+    };
+    return NextResponse.json(payload, {
+      headers: {
+        "Cache-Control": "public, max-age=1800, stale-while-revalidate=3600",
+      },
+    });
   }
 
   const yahooTicker = toYahooTicker(symbol, market);
@@ -120,17 +168,17 @@ export async function GET(request: NextRequest) {
       const interval = spanYears > 10 ? "1mo" : "1wk";
       url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         yahooTicker,
-      )}?period1=${period1}&period2=${nowSec}&interval=${interval}&includePrePost=false`;
+      )}?period1=${period1}&period2=${nowSec}&interval=${interval}&includePrePost=false&events=split`;
     } else {
       url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         yahooTicker,
-      )}?range=max&interval=1mo&includePrePost=false`;
+      )}?range=max&interval=1mo&includePrePost=false&events=split`;
     }
   } else {
     const { yfRange, yfInterval } = RANGE_MAP[range];
     url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooTicker,
-    )}?range=${yfRange}&interval=${yfInterval}&includePrePost=false`;
+    )}?range=${yfRange}&interval=${yfInterval}&includePrePost=false&events=split`;
   }
 
   try {
@@ -212,6 +260,40 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const splits: StockSplitEvent[] = [];
+    const rawSplits = result.events?.splits;
+    if (rawSplits && typeof rawSplits === "object") {
+      for (const [key, item] of Object.entries(rawSplits)) {
+        const num = item?.numerator;
+        const den = item?.denominator;
+        const ts = item?.date;
+        if (
+          typeof num !== "number" ||
+          typeof den !== "number" ||
+          typeof ts !== "number" ||
+          !Number.isFinite(num) ||
+          !Number.isFinite(den) ||
+          !Number.isFinite(ts) ||
+          num <= 0 ||
+          den <= 0
+        ) {
+          continue;
+        }
+        const ratio = num / den;
+        if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) <= 0.001) {
+          continue;
+        }
+        const date = formatUtcDate(ts);
+        splits.push({
+          id: `auto:${date}:${key}`,
+          date,
+          ratio: Number(ratio.toFixed(6)),
+          source: "auto",
+        });
+      }
+      splits.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
     const currency: Currency =
       result.meta?.currency?.toUpperCase() === "USD" || market === "US"
         ? "USD"
@@ -225,6 +307,7 @@ export async function GET(request: NextRequest) {
       source: "yahoo",
       sourceLabel: `市場データ (${yahooTicker})`,
       points,
+      splits: splits.length > 0 ? splits : undefined,
     };
 
     return NextResponse.json(payload, {
