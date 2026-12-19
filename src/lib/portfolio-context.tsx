@@ -42,6 +42,10 @@ import {
   readAllViewStates,
   restoreAllViewStates,
 } from "./use-persistent-state";
+import {
+  storageService,
+  type WritePortfolioOptions,
+} from "./storage-service";
 import type {
   DataMode,
   DividendForecast,
@@ -63,8 +67,6 @@ import type {
   WatchlistItem,
 } from "./types";
 
-const STORAGE_KEY = "kabu-log-folio:poc:v2";
-const THEME_STORAGE_KEY = "kabu-log-folio:theme";
 const MAX_DAILY_SNAPSHOTS = 1095; // ~3 years
 
 interface PortfolioState {
@@ -276,7 +278,7 @@ function readClientState(): PortfolioState {
   if (typeof window === "undefined") return DEFAULT_STATE;
 
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = storageService.readPortfolioRaw();
     if (!raw) {
       cachedClientState = DEFAULT_STATE;
       return cachedClientState;
@@ -444,23 +446,26 @@ function readClientState(): PortfolioState {
   }
 }
 
-function writeClientState(nextState: PortfolioState) {
+function writeClientState(
+  nextState: PortfolioState,
+  options?: WritePortfolioOptions,
+) {
   cachedClientState = nextState;
   if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-      window.localStorage.setItem(THEME_STORAGE_KEY, nextState.themeMode);
-    } catch {
+    const saved = storageService.writePortfolioRaw(
+      JSON.stringify(nextState),
+      nextState.themeMode,
+      options,
+    );
+    if (!saved && nextState.lastImportUndo) {
       // If quota exceeded due to undo snapshot, retry without undo snapshot
-      if (nextState.lastImportUndo) {
-        try {
-          const compact = { ...nextState, lastImportUndo: null };
-          cachedClientState = compact;
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
-        } catch {
-          // Ignore storage quota errors in browser-local mode
-        }
-      }
+      const compact = { ...nextState, lastImportUndo: null };
+      cachedClientState = compact;
+      storageService.writePortfolioRaw(
+        JSON.stringify(compact),
+        compact.themeMode,
+        options,
+      );
     }
   }
   emitChange();
@@ -468,20 +473,13 @@ function writeClientState(nextState: PortfolioState) {
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY) {
-      cachedClientState = null;
-      listener();
-    }
-  };
-  if (typeof window !== "undefined") {
-    window.addEventListener("storage", handleStorage);
-  }
+  const unsubscribeStorage = storageService.subscribePortfolioStorage(() => {
+    cachedClientState = null;
+    listener();
+  });
   return () => {
     listeners.delete(listener);
-    if (typeof window !== "undefined") {
-      window.removeEventListener("storage", handleStorage);
-    }
+    unsubscribeStorage();
   };
 }
 
@@ -572,6 +570,11 @@ interface PortfolioContextValue extends PortfolioState {
   deleteDividendForecast: (symbolKey: string) => void;
   exportBackupJson: () => string;
   importBackupJson: (rawJson: string) => BackupImportResult;
+  getCurrentBackupPayload: () => PortfolioBackupPayload;
+  applyRemoteSyncPayload: (
+    payload: PortfolioBackupPayload,
+    remoteUpdatedAt: number,
+  ) => BackupImportResult;
   dismissBackupReminder: () => void;
   createManualSnapshot: (label?: string) => Promise<boolean>;
   restoreGenerationSnapshot: (
@@ -639,10 +642,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       return;
     }
     const current = readClientState();
-    writeClientState({
-      ...current,
-      dailySnapshots: upsertDailySnapshotList(current.dailySnapshots, point),
-    });
+    writeClientState(
+      {
+        ...current,
+        dailySnapshots: upsertDailySnapshotList(current.dailySnapshots, point),
+      },
+      current.dataMode === "sample" ? { touchUpdatedAt: false } : undefined,
+    );
   }, [state.holdings, state.trades, state.usdJpyRate, state.dailySnapshots]);
 
   const setUsdJpyRate = useCallback((rate: number) => {
@@ -1403,7 +1409,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     (
       payload: PortfolioBackupPayload,
       reasonBeforeRestore: string,
-      options?: { markAsBackedUp?: boolean; dirtyReason?: string },
+      options?: {
+        markAsBackedUp?: boolean;
+        dirtyReason?: string;
+        writeOptions?: WritePortfolioOptions;
+      },
     ): BackupImportResult => {
       const body = payload.data;
       if (
@@ -1529,7 +1539,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ) {
         viewStateCount = restoreAllViewStates(
           body.viewState as Record<string, unknown>,
-          { replace: true },
+          { replace: true, source: options?.writeOptions?.source },
         );
       }
 
@@ -1543,29 +1553,32 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           ? withBackupDirty(current, options.dirtyReason)
           : {};
 
-      writeClientState({
-        ...current,
-        ...backupMetaPatch,
-        holdings: nextHoldings,
-        trades: nextTrades,
-        dividends: nextDividends,
-        dividendForecasts: nextForecasts,
-        symbolNotes: nextNotes,
-        shareholderBenefits: nextBenefits,
-        stockSplits: nextSplits,
-        symbolEvents: nextEvents,
-        watchlist: nextWatchlist,
-        dailySnapshots: nextSnapshots,
-        nisaConfig: nextNisaConfig,
-        importHistory: nextHistory,
-        lastImportUndo: null,
-        usdJpyRate: nextRate,
-        usdJpyPrevClose: nextPrevClose,
-        themeMode: nextThemeMode,
-        privacyMode: nextPrivacyMode,
-        dividendIncludeFunds: nextDividendIncludeFunds,
-        dataMode: nextMode,
-      });
+      writeClientState(
+        {
+          ...current,
+          ...backupMetaPatch,
+          holdings: nextHoldings,
+          trades: nextTrades,
+          dividends: nextDividends,
+          dividendForecasts: nextForecasts,
+          symbolNotes: nextNotes,
+          shareholderBenefits: nextBenefits,
+          stockSplits: nextSplits,
+          symbolEvents: nextEvents,
+          watchlist: nextWatchlist,
+          dailySnapshots: nextSnapshots,
+          nisaConfig: nextNisaConfig,
+          importHistory: nextHistory,
+          lastImportUndo: null,
+          usdJpyRate: nextRate,
+          usdJpyPrevClose: nextPrevClose,
+          themeMode: nextThemeMode,
+          privacyMode: nextPrivacyMode,
+          dividendIncludeFunds: nextDividendIncludeFunds,
+          dataMode: nextMode,
+        },
+        options?.writeOptions,
+      );
 
       return {
         ok: true,
@@ -1624,6 +1637,25 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
             "JSONの解析に失敗しました。ファイルが破損していないか確認してください。",
         };
       }
+    },
+    [applyPayloadToState],
+  );
+
+  const getCurrentBackupPayload = useCallback((): PortfolioBackupPayload => {
+    return buildBackupPayloadFromState(readClientState());
+  }, []);
+
+  const applyRemoteSyncPayload = useCallback(
+    (
+      payload: PortfolioBackupPayload,
+      remoteUpdatedAt: number,
+    ): BackupImportResult => {
+      return applyPayloadToState(payload, "Googleドライブ同期復元前", {
+        writeOptions: {
+          updatedAt: remoteUpdatedAt,
+          source: "remote",
+        },
+      });
     },
     [applyPayloadToState],
   );
@@ -1753,6 +1785,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteDividendForecast,
       exportBackupJson,
       importBackupJson,
+      getCurrentBackupPayload,
+      applyRemoteSyncPayload,
       dismissBackupReminder,
       createManualSnapshot,
       restoreGenerationSnapshot,
@@ -1801,6 +1835,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       deleteDividendForecast,
       exportBackupJson,
       importBackupJson,
+      getCurrentBackupPayload,
+      applyRemoteSyncPayload,
       dismissBackupReminder,
       createManualSnapshot,
       restoreGenerationSnapshot,

@@ -9,7 +9,15 @@ import {
   type SetStateAction,
 } from "react";
 
-export const VIEW_STATE_STORAGE_PREFIX = "kabu-log-folio:view-state:";
+import {
+  VIEW_STATE_STORAGE_PREFIX,
+  getViewStateItem,
+  listViewStateKeys,
+  removeViewStateItem,
+  setViewStateItem,
+} from "./storage-service";
+
+export { VIEW_STATE_STORAGE_PREFIX };
 
 function serialize(value: unknown): string {
   return JSON.stringify(value) ?? "null";
@@ -19,13 +27,11 @@ export function readAllViewStates(): Record<string, unknown> {
   if (typeof window === "undefined") return {};
   const entries: Array<[string, unknown]> = [];
   try {
-    const storage = window.localStorage;
-    for (let i = 0; i < storage.length; i += 1) {
-      const fullKey = storage.key(i);
-      if (!fullKey || !fullKey.startsWith(VIEW_STATE_STORAGE_PREFIX)) continue;
+    const keys = listViewStateKeys();
+    for (const fullKey of keys) {
       const shortKey = fullKey.slice(VIEW_STATE_STORAGE_PREFIX.length);
       if (!shortKey || shortKey.length > 120) continue;
-      const raw = storage.getItem(fullKey);
+      const raw = getViewStateItem(fullKey);
       if (raw === null) continue;
       try {
         entries.push([shortKey, JSON.parse(raw) as unknown]);
@@ -46,11 +52,11 @@ export function readAllViewStates(): Record<string, unknown> {
 
 export function restoreAllViewStates(
   viewStates: Record<string, unknown>,
-  options: { replace?: boolean } = {},
+  options: { replace?: boolean; source?: "local" | "remote" } = {},
 ): number {
   if (typeof window === "undefined") return 0;
   const replace = options.replace !== false;
-  const storage = window.localStorage;
+  const source = options.source ?? "local";
   const incomingKeys = new Set<string>();
   const validEntries: Array<[string, unknown]> = [];
 
@@ -63,15 +69,13 @@ export function restoreAllViewStates(
   try {
     if (replace) {
       const toRemove: string[] = [];
-      for (let i = 0; i < storage.length; i += 1) {
-        const fullKey = storage.key(i);
-        if (!fullKey || !fullKey.startsWith(VIEW_STATE_STORAGE_PREFIX)) continue;
+      for (const fullKey of listViewStateKeys()) {
         if (!incomingKeys.has(fullKey)) {
           toRemove.push(fullKey);
         }
       }
       for (const fullKey of toRemove) {
-        storage.removeItem(fullKey);
+        removeViewStateItem(fullKey);
         window.dispatchEvent(new Event(`${fullKey}:change`));
       }
     }
@@ -79,7 +83,7 @@ export function restoreAllViewStates(
     let restored = 0;
     for (const [shortKey, val] of validEntries) {
       const fullKey = `${VIEW_STATE_STORAGE_PREFIX}${shortKey}`;
-      storage.setItem(fullKey, serialize(val));
+      setViewStateItem(fullKey, serialize(val), { source });
       window.dispatchEvent(new Event(`${fullKey}:change`));
       restored += 1;
     }
@@ -105,7 +109,7 @@ export function usePersistentState<T>(
 
   const getSnapshot = useCallback(() => {
     try {
-      return window.localStorage.getItem(storageKey) ?? fallbackSnapshot;
+      return getViewStateItem(storageKey) ?? fallbackSnapshot;
     } catch (error) {
       console.error(`Failed to load saved view state for "${key}".`, error);
       return fallbackSnapshot;
@@ -158,7 +162,7 @@ export function usePersistentState<T>(
           : nextValue;
 
       try {
-        window.localStorage.setItem(storageKey, serialize(next));
+        setViewStateItem(storageKey, serialize(next), { source: "local" });
         window.dispatchEvent(new Event(eventName));
       } catch (error) {
         console.error(`Failed to save view state for "${key}".`, error);
