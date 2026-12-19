@@ -20,6 +20,10 @@ interface YutaiSectionProps {
   costJpy: number;
   annualDividendNetJpy: number;
   privacyMode: boolean;
+  title?: string;
+  marketYieldLabel?: string;
+  costYieldLabel?: string;
+  referenceNote?: string;
   onSave: (benefit: ShareholderBenefit) => void;
   onDelete: (symbolKey: string) => void;
 }
@@ -33,6 +37,10 @@ export function YutaiSection({
   costJpy,
   annualDividendNetJpy,
   privacyMode,
+  title = "株主優待・総合利回り（配当＋優待）",
+  marketYieldLabel = "総合利回り（時価）",
+  costYieldLabel = "総合利回り（取得）",
+  referenceNote,
   onSave,
   onDelete,
 }: YutaiSectionProps) {
@@ -174,9 +182,7 @@ export function YutaiSection({
     <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <h3 className="font-semibold text-ink-secondary">
-            株主優待・総合利回り（配当＋優待）
-          </h3>
+          <h3 className="font-semibold text-ink-secondary">{title}</h3>
           {benefit && benefit.annualValueJpy > 0 && (
             <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200">
               優待あり
@@ -362,7 +368,7 @@ export function YutaiSection({
             </div>
             <div>
               <div className="text-[11px] text-ink-muted">
-                総合利回り（時価）
+                {marketYieldLabel}
               </div>
               <div className="tabular-nums mt-0.5 font-bold text-gain">
                 {formatPercent(yieldStats.totalYieldOnMarket, false)}
@@ -373,7 +379,7 @@ export function YutaiSection({
             </div>
             <div className="text-right">
               <div className="text-[11px] text-ink-muted">
-                総合利回り（取得）
+                {costYieldLabel}
               </div>
               <div className="tabular-nums mt-0.5 font-bold text-brand">
                 {formatPercent(yieldStats.totalYieldOnCost, false)}
@@ -400,6 +406,9 @@ export function YutaiSection({
                 <span>長期条件: {benefit.longTermCondition}</span>
               )}
             </div>
+            {referenceNote && (
+              <div className="text-[10px] text-ink-muted">{referenceNote}</div>
+            )}
           </div>
         </div>
       ) : (
