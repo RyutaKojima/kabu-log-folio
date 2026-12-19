@@ -1525,7 +1525,7 @@ export function ImportView() {
               全データのバックアップ / 復元（JSON ＆ ローカル世代履歴）
             </h2>
             <p className="mt-1 text-xs text-ink-secondary">
-              保有銘柄・ウォッチリスト・売買記録・配当実績・投資ノート・NISA枠設定を1つのJSONファイルに書き出し、別端末やブラウザへ復元できます。
+              保有銘柄・ウォッチリスト・売買記録・配当実績・投資ノート・NISA枠設定に加え、各種設定（テーマ/プライバシー等）や画面表示設定（フィルタ/並び順/試算条件等）を1つのJSONファイルに書き出し、復元できます。
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1563,9 +1563,16 @@ export function ImportView() {
                 void file.text().then((text) => {
                   const res = importBackupJson(text);
                   if (res.ok) {
+                    const extras: string[] = [];
+                    if (res.counts.restoredSettings) extras.push("設定含む");
+                    if (res.counts.viewStateCount > 0) {
+                      extras.push(`表示設定 ${res.counts.viewStateCount}件`);
+                    }
+                    const suffix =
+                      extras.length > 0 ? `・${extras.join("・")}` : "";
                     setBackupNotice({
                       tone: "ok",
-                      text: `復元しました（保有 ${res.counts.holdings}件・ウォッチ ${res.counts.watchlist}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件）。`,
+                      text: `復元しました（保有 ${res.counts.holdings}件・ウォッチ ${res.counts.watchlist}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件${suffix}）。`,
                     });
                   } else {
                     setBackupNotice({ tone: "error", text: res.error });
