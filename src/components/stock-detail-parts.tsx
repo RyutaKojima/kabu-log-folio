@@ -11,6 +11,7 @@ import {
   formatQuantity,
 } from "@/lib/format";
 import type { Market, Trade } from "@/lib/types";
+import type { YieldDisplayMode } from "@/lib/yield-display";
 
 interface StockIdentityBadgesProps {
   symbol: string;
@@ -196,6 +197,59 @@ export function StockRecentTradesSection({
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+interface YieldDisplayToggleProps {
+  value: YieldDisplayMode;
+  onChange: (next: YieldDisplayMode) => void;
+  idPrefix: string;
+}
+
+/**
+ * Shared segmented toggle for switching list yield display between
+ * combined total yield (dividend + benefit) and dividend yield only.
+ */
+export function YieldDisplayToggle({
+  value,
+  onChange,
+  idPrefix,
+}: YieldDisplayToggleProps) {
+  return (
+    <div
+      role="group"
+      aria-label="利回り表示切替"
+      className="inline-flex rounded-lg bg-subtle p-1"
+    >
+      <button
+        type="button"
+        id={`${idPrefix}-yield-total`}
+        aria-pressed={value === "total"}
+        title="配当と株主優待を合わせた総合利回りを表示"
+        onClick={() => onChange("total")}
+        className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+          value === "total"
+            ? "bg-card text-brand shadow-2xs"
+            : "text-ink-secondary hover:text-ink"
+        }`}
+      >
+        総合利回り
+      </button>
+      <button
+        type="button"
+        id={`${idPrefix}-yield-dividend`}
+        aria-pressed={value === "dividend"}
+        title="配当利回りのみを表示（株主優待を含まない）"
+        onClick={() => onChange("dividend")}
+        className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+          value === "dividend"
+            ? "bg-card text-brand shadow-2xs"
+            : "text-ink-secondary hover:text-ink"
+        }`}
+      >
+        配当のみ
+      </button>
     </div>
   );
 }

@@ -23,6 +23,11 @@ import {
 import { resolveFundCode } from "@/lib/fund-nav";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { usePersistentState } from "@/lib/use-persistent-state";
+import {
+  YIELD_DISPLAY_STATE_KEY,
+  resolveHoldingYieldDisplay,
+  type YieldDisplayMode,
+} from "@/lib/yield-display";
 import type {
   AccountType,
   Holding,
@@ -46,6 +51,7 @@ import {
   StockDetailHeader,
   StockIdentityBadges,
   StockRecentTradesSection,
+  YieldDisplayToggle,
 } from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
 import { SymbolNoteSection } from "./symbol-note-section";
@@ -170,6 +176,8 @@ export function HoldingsView() {
     "holdings.sortDir",
     "desc",
   );
+  const [yieldDisplayMode, setYieldDisplayMode] =
+    usePersistentState<YieldDisplayMode>(YIELD_DISPLAY_STATE_KEY, "total");
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [editingAcqFxId, setEditingAcqFxId] = useState<string | null>(null);
   const [acqFxDraft, setAcqFxDraft] = useState("");
@@ -743,9 +751,23 @@ export function HoldingsView() {
     return items;
   }, [holdings, symbolNotes, watchlist]);
 
+  const handleYieldDisplayModeChange = (nextMode: YieldDisplayMode) => {
+    setYieldDisplayMode(nextMode);
+    if (nextMode === "dividend" && sortField === "total_yield") {
+      setSortField("dividend_yield");
+    } else if (nextMode === "total" && sortField === "dividend_yield") {
+      setSortField("total_yield");
+    }
+  };
+
   const handleSortFieldChange = (nextField: SortField) => {
     setSortField(nextField);
     setSortDir(nextField === "symbol" ? "asc" : "desc");
+    if (nextField === "dividend_yield") {
+      setYieldDisplayMode("dividend");
+    } else if (nextField === "total_yield") {
+      setYieldDisplayMode("total");
+    }
   };
 
   const handleSaveAcqFx = (holdingId: string) => {
@@ -1875,6 +1897,12 @@ export function HoldingsView() {
                 </span>
               </button>
             </div>
+
+            <YieldDisplayToggle
+              value={yieldDisplayMode}
+              onChange={handleYieldDisplayModeChange}
+              idPrefix="holdings"
+            />
           </div>
 
           <div className="relative w-full lg:w-60">
@@ -1949,7 +1977,10 @@ export function HoldingsView() {
                     <th className="px-4 py-3 text-right">現在値 / 前日比</th>
                     <th className="px-4 py-3 text-right">評価額（円換算）</th>
                     <th className="px-4 py-3 text-right">評価損益</th>
-                    <th className="px-4 py-3 text-right">構成比 / 配当</th>
+                    <th className="px-4 py-3 text-right">
+                      構成比 /{" "}
+                      {yieldDisplayMode === "total" ? "利回り" : "配当利回り"}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-hairline">
@@ -1960,6 +1991,12 @@ export function HoldingsView() {
                     const hasNote = Boolean(
                       symbolNotes[getDividendSymbolKey(holding)],
                     );
+                    const yieldDisplay = resolveHoldingYieldDisplay({
+                      mode: yieldDisplayMode,
+                      dividendYieldNet: row.dividendYieldNet,
+                      totalYieldNet: row.totalYieldNet,
+                      annualBenefitJpy: row.annualBenefitJpy,
+                    });
                     return (
                       <tr
                         key={row.rowKey}
@@ -2094,16 +2131,20 @@ export function HoldingsView() {
                               }}
                             />
                           </div>
-                          {row.annualBenefitJpy > 0 ? (
-                            <div className="mt-1 text-[10px] font-semibold text-gain">
-                              総合 {formatPercent(row.totalYieldNet, false)}
+                          {yieldDisplay && (
+                            <div
+                              title={
+                                yieldDisplay.isTotalWithBenefit
+                                  ? row.dividendYieldNet > 0
+                                    ? `配当 ${formatPercent(row.dividendYieldNet, false)} ＋ 優待`
+                                    : "株主優待利回り"
+                                  : undefined
+                              }
+                              className="mt-1 text-[10px] font-semibold text-gain"
+                            >
+                              {yieldDisplay.tableLabel}{" "}
+                              {formatPercent(yieldDisplay.value, false)}
                             </div>
-                          ) : (
-                            row.dividendYieldNet > 0 && (
-                              <div className="mt-1 text-[10px] font-semibold text-gain">
-                                利回り {formatPercent(row.dividendYieldNet, false)}
-                              </div>
-                            )
                           )}
                         </td>
                       </tr>
@@ -2123,6 +2164,12 @@ export function HoldingsView() {
               const hasNote = Boolean(
                 symbolNotes[getDividendSymbolKey(holding)],
               );
+              const yieldDisplay = resolveHoldingYieldDisplay({
+                mode: yieldDisplayMode,
+                dividendYieldNet: row.dividendYieldNet,
+                totalYieldNet: row.totalYieldNet,
+                annualBenefitJpy: row.annualBenefitJpy,
+              });
               return (
                 <button
                   key={row.rowKey}
@@ -2146,17 +2193,27 @@ export function HoldingsView() {
                             {ACCOUNT_LABELS[acc]}
                           </span>
                         ))}
-                        {row.annualBenefitJpy > 0 ? (
-                          <span className="tabular-nums rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                            優待込 {formatPercent(row.totalYieldNet, false)}
+                        {yieldDisplay && (
+                          <span
+                            className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              yieldDisplay.isTotalWithBenefit
+                                ? "border border-amber-200 bg-amber-50 text-amber-800"
+                                : "bg-gain-bg text-gain"
+                            }`}
+                          >
+                            {yieldDisplay.cardLabel}{" "}
+                            {formatPercent(yieldDisplay.value, false)}
                           </span>
-                        ) : (
-                          row.dividendYieldNet > 0 && (
-                            <span className="tabular-nums rounded bg-gain-bg px-1.5 py-0.5 text-[10px] font-semibold text-gain">
-                              配当 {formatPercent(row.dividendYieldNet, false)}
-                            </span>
-                          )
                         )}
+                        {yieldDisplayMode === "dividend" &&
+                          row.annualBenefitJpy > 0 && (
+                            <span
+                              title="株主優待登録あり"
+                              className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                            >
+                              優待
+                            </span>
+                          )}
                         {hasNote && (
                           <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                             ノート

@@ -11,8 +11,8 @@
 | 区分 | 保有中銘柄（固有） | ウォッチリスト（固有） | 共通（必ず統一する） |
 | --- | --- | --- | --- |
 | **識別・バッジ** | 口座区分（特定 / NISA等）、`N口座合算`、利回りチップ（`優待込` / `配当`） | 目標到達・接近シグナル（`目標買値到達` / `あと +X%`）、`優待あり` | 証券コード/ティッカー、市場区分（`FUND` は teal）、セクター、`ノート` バッジ |
-| **主要KPI** | 評価額（円換算）、評価損益・損益率、前日比（円換算）、米国株の為替損益内訳 | 現在値（＋前日比）、目標買値、目標までの乖離、想定配当利回り（現在値 / 目標時） | 数値の `tabular-nums` 揃え、損益・上昇下落カラー（`text-gain` / `text-loss`）、マスク対応 |
-| **カード3列指標** | 保有株数（口数） / 取得単価 / 現在値（基準価額）＋前日比 | 目標買値 / 目標までの乖離 / 想定配当利回り（現在値 / 目標時） | 3列グリッド、`rounded-lg bg-subtle/60 p-2.5 text-xs`、ラベル `text-[10px]`、値 `font-semibold` |
+| **主要KPI** | 評価額（円換算）、評価損益・損益率、前日比（円換算）、米国株の為替損益内訳 | 現在値（＋前日比）、目標買値、目標までの乖離、想定利回り（総合 / 配当のみ切替） | 数値の `tabular-nums` 揃え、損益・上昇下落カラー（`text-gain` / `text-loss`）、マスク対応、利回り表示切替（`総合利回り` / `配当のみ`） |
+| **カード3列指標** | 保有株数（口数） / 取得単価 / 現在値（基準価額）＋前日比 | 目標買値 / 目標までの乖離 / 想定利回り（総合 / 配当のみ切替・現在値 / 目標時） | 3列グリッド、`rounded-lg bg-subtle/60 p-2.5 text-xs`、ラベル `text-[10px]`、値 `font-semibold` |
 | **詳細ヘッダー操作** | 編集 / 削除（インライン確認） / 閉じる | 保有へ登録 / 編集 / 削除（インライン確認） / 閉じる | `StockDetailHeader` 使用、SVG `×` 閉じるボタン |
 | **メモ・ノート** | 口座別内訳（合算時のみ） | ウォッチメモ（`item.memo`） | 銘柄投資ノート（`SymbolNoteSection`・閲覧＋インライン編集対応） |
 | **外部連携・分析** | — | — | 外部サイトリンク（`ExternalStockLinks`）、価格推移・売買チャート（`StockPriceChart`） |
@@ -29,6 +29,7 @@
 | --- | --- | --- |
 | `StockIdentityBadges` | `src/components/stock-detail-parts.tsx` | 証券コード・市場区分・セクター・各種状態バッジの統一描画（`size="card" \| "detail"`） |
 | `StockDetailHeader` | `src/components/stock-detail-parts.tsx` | 詳細モーダルのヘッダー（左: バッジ＋銘柄名 / 右: 操作ボタン＋SVG閉じるボタン） |
+| `YieldDisplayToggle` | `src/components/stock-detail-parts.tsx` | 一覧の利回り表示切替セグメントボタン（`総合利回り` / `配当のみ`、状態は `YIELD_DISPLAY_STATE_KEY` で共有） |
 | `SymbolNoteSection` | `src/components/symbol-note-section.tsx` | 銘柄投資ノート（投資仮説・目標株価・撤退ライン）の閲覧・追加・編集フォーム（`key={symbolKey}` を付与） |
 | `ExternalStockLinks` | `src/components/external-stock-links.tsx` | 四季報・優待・銘柄評価など外部サイトへのリンクチップ群 |
 | `YutaiSection` | `src/components/yutai-section.tsx` | 日本株の株主優待・総合利回り表示、編集、削除、自動取得（`key` を付与し、ウォッチリストでは `costYieldLabel` / `referenceNote` で試算基準を明示） |

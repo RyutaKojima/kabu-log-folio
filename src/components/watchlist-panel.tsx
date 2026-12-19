@@ -24,12 +24,20 @@ import type {
   YutaiLookupResponse,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { usePersistentState } from "@/lib/use-persistent-state";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
+import {
+  YIELD_DISPLAY_STATE_KEY,
+  computeWatchlistYields,
+  resolveWatchlistYieldDisplay,
+  type YieldDisplayMode,
+} from "@/lib/yield-display";
 import { ExternalStockLinks } from "./external-stock-links";
 import {
   StockDetailHeader,
   StockIdentityBadges,
   StockRecentTradesSection,
+  YieldDisplayToggle,
 } from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
 import { SymbolNoteSection } from "./symbol-note-section";
@@ -72,6 +80,9 @@ export interface EnrichedWatchlistItem {
   isNear: boolean; // within +5% above targetBuyPrice
   currentYield: number | null;
   targetYield: number | null;
+  currentTotalYield: number | null;
+  targetTotalYield: number | null;
+  hasBenefitValue: boolean;
 }
 
 export function computeWatchlistReachedCount(items: WatchlistItem[]): number {
@@ -122,6 +133,8 @@ export function WatchlistPanel({
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
   const [onlyHighlighted, setOnlyHighlighted] = useState(false);
   const [sortField, setSortField] = useState<WatchlistSortField>("target_gap");
+  const [yieldDisplayMode, setYieldDisplayMode] =
+    usePersistentState<YieldDisplayMode>(YIELD_DISPLAY_STATE_KEY, "total");
   const [query, setQuery] = useState("");
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -204,8 +217,19 @@ export function WatchlistPanel({
       const isNear =
         !isReached && targetGapRatio !== null && targetGapRatio <= 0.05;
 
-      const currentYield = cur !== null && div !== null ? div / cur : null;
-      const targetYield = target !== null && div !== null ? div / target : null;
+      const {
+        currentDividendYield: currentYield,
+        targetDividendYield: targetYield,
+        currentTotalYield,
+        targetTotalYield,
+        hasBenefitValue,
+      } = computeWatchlistYields({
+        market: item.market,
+        currentPrice: cur,
+        targetBuyPrice: target,
+        annualDividendPerShare: div,
+        benefit,
+      });
 
       return {
         item,
@@ -218,6 +242,9 @@ export function WatchlistPanel({
         isNear,
         currentYield,
         targetYield,
+        currentTotalYield,
+        targetTotalYield,
+        hasBenefitValue,
       };
     });
   }, [watchlist, shareholderBenefits]);
@@ -240,8 +267,10 @@ export function WatchlistPanel({
     for (const e of enriched) {
       if (e.isReached) reachedCount += 1;
       else if (e.isNear) nearCount += 1;
-      if (e.currentYield !== null) {
-        yieldSum += e.currentYield;
+      const metricYield =
+        yieldDisplayMode === "total" ? e.currentTotalYield : e.currentYield;
+      if (metricYield !== null) {
+        yieldSum += metricYield;
         yieldCount += 1;
       }
     }
@@ -251,7 +280,7 @@ export function WatchlistPanel({
       nearCount,
       avgYield: yieldCount > 0 ? yieldSum / yieldCount : null,
     };
-  }, [enriched]);
+  }, [enriched, yieldDisplayMode]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -272,8 +301,17 @@ export function WatchlistPanel({
 
     return list.sort((a, b) => {
       switch (sortField) {
-        case "yield":
-          return (b.currentYield ?? -1) - (a.currentYield ?? -1);
+        case "yield": {
+          const ya =
+            yieldDisplayMode === "total"
+              ? (a.currentTotalYield ?? -1)
+              : (a.currentYield ?? -1);
+          const yb =
+            yieldDisplayMode === "total"
+              ? (b.currentTotalYield ?? -1)
+              : (b.currentYield ?? -1);
+          return yb - ya;
+        }
         case "day_change":
           return (b.dayChangeRatio ?? -999) - (a.dayChangeRatio ?? -999);
         case "added":
@@ -286,7 +324,7 @@ export function WatchlistPanel({
         }
       }
     });
-  }, [enriched, marketFilter, onlyHighlighted, query, sortField]);
+  }, [enriched, marketFilter, onlyHighlighted, query, sortField, yieldDisplayMode]);
 
   const selectedEntry = useMemo(
     () =>
@@ -678,7 +716,9 @@ export function WatchlistPanel({
 
         <div className="rounded-xl border border-hairline bg-card p-4 shadow-2xs">
           <div className="text-xs font-medium text-ink-muted">
-            平均想定利回り（配当設定銘柄）
+            {yieldDisplayMode === "total"
+              ? "平均想定利回り（配当＋優待）"
+              : "平均想定配当利回り（配当設定銘柄）"}
           </div>
           <div className="tabular-nums mt-1.5 text-2xl font-bold text-ink">
             {stats.avgYield !== null
@@ -733,10 +773,20 @@ export function WatchlistPanel({
               className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none"
             >
               <option value="target_gap">目標買値に近い順</option>
-              <option value="yield">想定利回り順</option>
+              <option value="yield">
+                {yieldDisplayMode === "total"
+                  ? "想定総合利回り順"
+                  : "想定配当利回り順"}
+              </option>
               <option value="day_change">前日比順</option>
               <option value="added">登録日順</option>
             </select>
+
+            <YieldDisplayToggle
+              value={yieldDisplayMode}
+              onChange={setYieldDisplayMode}
+              idPrefix="watchlist"
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -938,21 +988,43 @@ export function WatchlistPanel({
                           : "—"}
                       </div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-[10px] text-ink-muted">
-                        想定配当利回り
-                      </div>
-                      <div className="mt-0.5 font-semibold text-gain">
-                        {entry.currentYield !== null
-                          ? formatPercent(entry.currentYield, false)
-                          : "—"}
-                      </div>
-                      {entry.targetYield !== null && (
-                        <div className="text-[10px] text-ink-muted">
-                          目標時 {formatPercent(entry.targetYield, false)}
+                    {(() => {
+                      const yieldDisplay = resolveWatchlistYieldDisplay({
+                        mode: yieldDisplayMode,
+                        currentDividendYield: entry.currentYield,
+                        targetDividendYield: entry.targetYield,
+                        currentTotalYield: entry.currentTotalYield,
+                        targetTotalYield: entry.targetTotalYield,
+                        hasBenefitValue: entry.hasBenefitValue,
+                      });
+                      return (
+                        <div className="text-right">
+                          <div className="text-[10px] text-ink-muted">
+                            {yieldDisplay.label}
+                          </div>
+                          <div
+                            title={
+                              yieldDisplay.isTotalWithBenefit
+                                ? entry.currentYield !== null
+                                  ? `配当 ${formatPercent(entry.currentYield, false)} ＋ 優待`
+                                  : "株主優待利回り"
+                                : undefined
+                            }
+                            className="mt-0.5 font-semibold text-gain"
+                          >
+                            {yieldDisplay.currentYield !== null
+                              ? formatPercent(yieldDisplay.currentYield, false)
+                              : "—"}
+                          </div>
+                          {yieldDisplay.targetYield !== null && (
+                            <div className="text-[10px] text-ink-muted">
+                              目標時{" "}
+                              {formatPercent(yieldDisplay.targetYield, false)}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
 
                   {item.memo && (
