@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
+import { DriveSyncProvider } from "@/lib/drive-sync-context";
 import { PortfolioProvider } from "@/lib/portfolio-context";
 import "./globals.css";
 
@@ -65,7 +66,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="min-h-full bg-canvas text-ink">
         <PortfolioProvider>
-          <AppShell>{children}</AppShell>
+          <DriveSyncProvider>
+            <AppShell>{children}</AppShell>
+          </DriveSyncProvider>
         </PortfolioProvider>
       </body>
     </html>

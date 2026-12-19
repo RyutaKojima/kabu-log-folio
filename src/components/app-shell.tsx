@@ -10,11 +10,13 @@ import {
   type ReactNode,
 } from "react";
 import { evaluateBackupReminder } from "@/lib/backup-reminder";
+import { useDriveSync } from "@/lib/drive-sync-context";
 import { formatDateTimeJP } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { DataMode, ThemeMode } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { GenerationSnapshotList } from "./generation-snapshot-list";
+import { GoogleDriveSyncPanel } from "./google-drive-sync-panel";
 
 const CLIENT_BOOT_MS = typeof window !== "undefined" ? Date.now() : 0;
 const noopSubscribe = () => () => {};
@@ -248,6 +250,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     clearAllData,
     resetDemoData,
   } = usePortfolio();
+  const { syncEnabled: driveSyncEnabled, status: driveSyncStatus } =
+    useDriveSync();
+
+  const driveBadge = !driveSyncEnabled
+    ? null
+    : driveSyncStatus === "error"
+      ? { label: "Driveエラー", className: "bg-loss-bg text-loss" }
+      : driveSyncStatus === "syncing"
+        ? { label: "Drive同期中", className: "bg-brand-soft text-brand" }
+        : { label: "Drive同期ON", className: "bg-gain-bg text-gain" };
 
   const clientNowMs = useSyncExternalStore(
     noopSubscribe,
@@ -558,18 +570,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            {/* Backup Button */}
+            {/* Backup / Cloud Sync Button */}
             <button
               type="button"
               id="desktop-open-backup"
               onClick={openBackupModal}
-              className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+              className={`mt-2.5 flex w-full flex-wrap items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                 unsavedChangeCount > 0
                   ? "border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80"
                   : "border-hairline bg-card text-ink-secondary hover:border-brand hover:bg-brand-soft hover:text-brand"
               }`}
             >
-              <span>JSONバックアップ / 復元</span>
+              <span>バックアップ / クラウド同期</span>
+              {driveBadge && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none font-bold ${driveBadge.className}`}
+                >
+                  {driveBadge.label}
+                </span>
+              )}
               {unsavedChangeCount > 0 && (
                 <span className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
                   未保存 {unsavedChangeCount}
@@ -898,13 +917,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                 type="button"
                 id="mobile-open-backup"
                 onClick={openBackupModal}
-                className={`flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+                className={`flex w-full flex-wrap items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
                   unsavedChangeCount > 0
                     ? "border-amber-300 bg-amber-50/80 text-amber-900"
                     : "border-brand/30 bg-brand-soft/60 text-brand"
                 }`}
               >
-                <span>JSONバックアップ / 復元を開く</span>
+                <span>バックアップ / Googleドライブ同期</span>
+                {driveBadge && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none font-bold ${driveBadge.className}`}
+                  >
+                    {driveBadge.label}
+                  </span>
+                )}
                 {unsavedChangeCount > 0 && (
                   <span className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
                     未保存 {unsavedChangeCount}件
@@ -940,7 +966,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {/* JSON Backup / Restore Modal */}
+      {/* JSON Backup / Restore & Google Drive Sync Modal */}
       {backupModalOpen && (
         <div
           role="dialog"
@@ -960,10 +986,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   id="backup-modal-title"
                   className="text-base font-bold text-ink"
                 >
-                  JSONバックアップ / 世代スナップショット復元
+                  バックアップ / Googleドライブ同期
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  保有・ウォッチ・売買・配当・メモ・各種設定（テーマ/プライバシー/NISA枠等）・画面表示設定（フィルタ/並び順/目標試算等）のJSON保存と、IndexedDBの直近世代からの復元が行えます。
+                  保有・ウォッチ・売買・配当・メモ・各種設定（テーマ/プライバシー/NISA枠等）・画面表示設定のJSON保存とIndexedDB世代復元、および任意のGoogleドライブ（appDataFolder）同期を行えます。
                 </p>
               </div>
               <button
@@ -974,6 +1000,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 ✕
               </button>
+            </div>
+
+            <div className="mt-4">
+              <GoogleDriveSyncPanel />
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas/70 px-3 py-2 text-[11px]">
@@ -1073,7 +1103,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <p className="mt-3 text-[11px] leading-relaxed text-ink-muted">
-              ※ バックアップファイルおよび世代スナップショットは端末内にのみ保存され、外部サーバーへは送信されません。
+              ※ 通常は端末内（localStorage / IndexedDB）にのみ保存されます。Googleドライブ同期をONにした場合のみ、ご自身のGoogleドライブのアプリ専用領域（appDataFolder）と同期します。
             </p>
           </div>
         </div>
