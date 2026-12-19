@@ -27,6 +27,7 @@ import type {
   StockSplitEvent,
   Trade,
 } from "@/lib/types";
+import { ExternalStockLinks } from "./external-stock-links";
 import { SplitEventsEditor } from "./split-events-editor";
 import { StockPriceChart } from "./stock-price-chart";
 
@@ -556,6 +557,13 @@ export function ChartsView() {
                     </div>
                   </div>
                 </div>
+
+                <ExternalStockLinks
+                  market={selectedOption.market}
+                  symbol={selectedOption.symbol}
+                  name={selectedOption.name}
+                  compact
+                />
 
                 {/* Saved Investment Note Card (if present) */}
                 {(() => {

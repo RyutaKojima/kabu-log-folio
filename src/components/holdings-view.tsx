@@ -36,6 +36,7 @@ import type {
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
+import { ExternalStockLinks } from "./external-stock-links";
 import {
   EMPTY_HOLDING_FORM,
   HoldingFormModal,
@@ -2477,6 +2478,12 @@ export function HoldingsView() {
                   </div>
                 </div>
               </div>
+
+              <ExternalStockLinks
+                market={selectedRow.primaryHolding.market}
+                symbol={selectedRow.primaryHolding.symbol}
+                name={selectedRow.primaryHolding.name}
+              />
 
               {/* USD Stock Price vs FX PnL Breakdown */}
               {selectedRow.primaryHolding.currency === "USD" && (
