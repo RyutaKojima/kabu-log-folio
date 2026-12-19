@@ -5,7 +5,6 @@ import { useCallback, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
   MARKET_LABELS,
-  SIDE_LABELS,
   deriveAcquisitionFxRates,
   estimateHoldingDividend,
   evaluateHolding,
@@ -43,7 +42,13 @@ import {
   type HoldingFormState,
 } from "./holding-form-modal";
 import { PortfolioAnalytics } from "./portfolio-analytics";
+import {
+  StockDetailHeader,
+  StockIdentityBadges,
+  StockRecentTradesSection,
+} from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
+import { SymbolNoteSection } from "./symbol-note-section";
 import {
   WatchlistPanel,
   computeWatchlistReachedCount,
@@ -186,16 +191,9 @@ export function HoldingsView() {
   const [holdingFormError, setHoldingFormError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // A2: Symbol Note Editor state (scoped to open detail modal)
-  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
-  const [noteThesisDraft, setNoteThesisDraft] = useState("");
-  const [noteTargetDraft, setNoteTargetDraft] = useState("");
-  const [noteStopDraft, setNoteStopDraft] = useState("");
-
   const closeDetail = useCallback(() => {
     setSelectedRowKey(null);
     setEditingAcqFxId(null);
-    setEditingNoteKey(null);
     setConfirmDeleteId(null);
   }, []);
 
@@ -1225,41 +1223,6 @@ export function HoldingsView() {
     }
   };
 
-  const openNoteEditor = (symbolKey: string) => {
-    const existing = symbolNotes[symbolKey];
-    setNoteThesisDraft(existing?.thesis ?? "");
-    setNoteTargetDraft(
-      typeof existing?.targetPrice === "number"
-        ? String(existing.targetPrice)
-        : "",
-    );
-    setNoteStopDraft(
-      typeof existing?.stopPrice === "number" ? String(existing.stopPrice) : "",
-    );
-    setEditingNoteKey(symbolKey);
-  };
-
-  const handleSaveNote = (symbolKey: string) => {
-    const targetNum = noteTargetDraft.trim()
-      ? Number(noteTargetDraft)
-      : undefined;
-    const stopNum = noteStopDraft.trim() ? Number(noteStopDraft) : undefined;
-    upsertSymbolNote({
-      symbolKey,
-      thesis: noteThesisDraft.trim() || undefined,
-      targetPrice:
-        targetNum !== undefined && Number.isFinite(targetNum) && targetNum > 0
-          ? targetNum
-          : undefined,
-      stopPrice:
-        stopNum !== undefined && Number.isFinite(stopNum) && stopNum > 0
-          ? stopNum
-          : undefined,
-      updatedAt: new Date().toISOString().slice(0, 10),
-    });
-    setEditingNoteKey(null);
-  };
-
   const isTotalPositive = portfolioTotals.totalPnlJpy >= 0;
 
   return (
@@ -2169,21 +2132,12 @@ export function HoldingsView() {
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {!isFund && (
-                          <span className="font-mono text-xs font-semibold text-brand">
-                            {holding.symbol}
-                          </span>
-                        )}
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                            isFund
-                              ? "bg-teal-50 text-teal-800"
-                              : "bg-subtle text-ink-secondary"
-                          }`}
-                        >
-                          {MARKET_LABELS[holding.market]}
-                        </span>
+                      <StockIdentityBadges
+                        symbol={holding.symbol}
+                        market={holding.market}
+                        sector={holding.sector}
+                        size="card"
+                      >
                         {row.accountTypes.map((acc) => (
                           <span
                             key={acc}
@@ -2208,8 +2162,8 @@ export function HoldingsView() {
                             ノート
                           </span>
                         )}
-                      </div>
-                      <div className="mt-1 line-clamp-2 text-sm font-semibold text-ink">
+                      </StockIdentityBadges>
+                      <div className="mt-1 line-clamp-2 text-sm font-bold text-ink">
                         {holding.name}
                       </div>
                     </div>
@@ -2240,26 +2194,26 @@ export function HoldingsView() {
                     </div>
                   )}
 
-                  <div className="tabular-nums mt-3 grid grid-cols-3 gap-2 border-t border-hairline pt-2.5 text-xs">
+                  <div className="tabular-nums mt-3 grid grid-cols-3 gap-2 rounded-lg bg-subtle/60 p-2.5 text-xs">
                     <div>
-                      <div className="text-[11px] text-ink-muted">
+                      <div className="text-[10px] text-ink-muted">
                         {isFund ? "保有口数" : "保有株数"}
                       </div>
-                      <div className="mt-0.5 font-medium text-ink">
+                      <div className="mt-0.5 font-semibold text-ink">
                         {formatQuantity(row.quantity, holding.market)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-ink-muted">取得単価</div>
-                      <div className="mt-0.5 font-medium text-ink-secondary">
+                      <div className="text-[10px] text-ink-muted">取得単価</div>
+                      <div className="mt-0.5 font-semibold text-ink-secondary">
                         {formatCurrency(row.avgCost, holding.currency)}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[11px] text-ink-muted">
+                      <div className="text-[10px] text-ink-muted">
                         {isFund ? "基準価額" : "現在値"}
                       </div>
-                      <div className="mt-0.5 font-medium text-ink">
+                      <div className="mt-0.5 font-semibold text-ink">
                         {formatCurrency(row.currentPrice, holding.currency)}
                       </div>
                       {row.dayChangeRatio !== null && (
@@ -2284,17 +2238,6 @@ export function HoldingsView() {
       {selectedRow && (() => {
         const selectedSymKey = getDividendSymbolKey(selectedRow.primaryHolding);
         const currentNote = symbolNotes[selectedSymKey];
-        const isEditingNote = editingNoteKey === selectedSymKey;
-        const targetUpside =
-          currentNote?.targetPrice && selectedRow.currentPrice > 0
-            ? (currentNote.targetPrice - selectedRow.currentPrice) /
-              selectedRow.currentPrice
-            : null;
-        const stopBuffer =
-          currentNote?.stopPrice && selectedRow.currentPrice > 0
-            ? (currentNote.stopPrice - selectedRow.currentPrice) /
-              selectedRow.currentPrice
-            : null;
 
         return (
           <div
@@ -2319,23 +2262,16 @@ export function HoldingsView() {
                 pullState={detailPullState}
                 progressRef={detailPullProgressRef}
               />
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {selectedRow.primaryHolding.market !== "FUND" && (
-                      <span className="font-mono text-xs font-bold text-brand">
-                        {selectedRow.primaryHolding.symbol}
-                      </span>
-                    )}
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                        selectedRow.primaryHolding.market === "FUND"
-                          ? "bg-teal-50 text-teal-800"
-                          : "bg-subtle text-ink-secondary"
-                      }`}
-                    >
-                      {MARKET_LABELS[selectedRow.primaryHolding.market]}
-                    </span>
+              <StockDetailHeader
+                titleId="holding-detail-title"
+                symbol={selectedRow.primaryHolding.symbol}
+                name={selectedRow.primaryHolding.name}
+                market={selectedRow.primaryHolding.market}
+                sector={selectedRow.primaryHolding.sector}
+                closeButtonId="close-holding-detail"
+                onClose={closeDetail}
+                badges={
+                  <>
                     {selectedRow.accountTypes.map((acc) => (
                       <span
                         key={acc}
@@ -2349,21 +2285,10 @@ export function HoldingsView() {
                         {selectedRow.constituents.length}口座合算
                       </span>
                     )}
-                    {selectedRow.primaryHolding.sector && (
-                      <span className="rounded border border-hairline px-1.5 py-0.5 text-[10px] text-ink-muted">
-                        {selectedRow.primaryHolding.sector}
-                      </span>
-                    )}
-                  </div>
-                  <h2
-                    id="holding-detail-title"
-                    className="mt-1 text-lg font-bold text-ink"
-                  >
-                    {selectedRow.primaryHolding.name}
-                  </h2>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {!selectedRow.isAggregated && (
+                  </>
+                }
+                actions={
+                  !selectedRow.isAggregated ? (
                     <>
                       <button
                         type="button"
@@ -2405,28 +2330,9 @@ export function HoldingsView() {
                         </button>
                       )}
                     </>
-                  )}
-                  <button
-                    type="button"
-                    id="close-holding-detail"
-                    onClick={closeDetail}
-                    aria-label="閉じる"
-                    className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={2}
-                      className="h-5 w-5"
-                      aria-hidden="true"
-                    >
-                      <path d="M18 6 6 18" />
-                      <path d="m6 6 12 12" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
+                  ) : null
+                }
+              />
 
               <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-subtle/70 p-4">
                 <div>
@@ -2685,150 +2591,14 @@ export function HoldingsView() {
                 </div>
               )}
 
-              {/* Investment Note (Thesis / Target / Stop Price) */}
-              <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold text-ink-secondary">
-                    銘柄投資ノート（投資仮説・目標株価・撤退ライン）
-                  </h3>
-                  {!isEditingNote && (
-                    <button
-                      type="button"
-                      onClick={() => openNoteEditor(selectedSymKey)}
-                      className="text-[11px] font-semibold text-brand hover:underline"
-                    >
-                      {currentNote ? "編集する" : "ノートを追加"}
-                    </button>
-                  )}
-                </div>
-
-                {isEditingNote ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSaveNote(selectedSymKey);
-                    }}
-                    className="mt-2.5 space-y-2.5"
-                  >
-                    <div>
-                      <label className="block text-[11px] font-medium text-ink-muted">
-                        投資仮説・購入理由・チェックポイント
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={noteThesisDraft}
-                        onChange={(e) => setNoteThesisDraft(e.target.value)}
-                        placeholder="例: 連続増配基調・DOE採用で下値堅い。利回り4%超えで買い増し検討。"
-                        className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-medium text-ink-muted">
-                          目標株価 ({selectedRow.primaryHolding.currency})
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          value={noteTargetDraft}
-                          onChange={(e) => setNoteTargetDraft(e.target.value)}
-                          placeholder="任意"
-                          className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-ink-muted">
-                          撤退 / 見直しライン ({selectedRow.primaryHolding.currency})
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          value={noteStopDraft}
-                          onChange={(e) => setNoteStopDraft(e.target.value)}
-                          placeholder="任意"
-                          className="tabular-nums mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingNoteKey(null)}
-                        className="rounded-lg px-3 py-1.5 text-xs font-medium text-ink-muted hover:bg-subtle"
-                      >
-                        キャンセル
-                      </button>
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
-                      >
-                        ノートを保存
-                      </button>
-                    </div>
-                  </form>
-                ) : currentNote ? (
-                  <div className="mt-2 space-y-2">
-                    {(currentNote.targetPrice || currentNote.stopPrice) && (
-                      <div className="tabular-nums flex flex-wrap gap-2">
-                        {currentNote.targetPrice && (
-                          <div className="rounded-lg bg-card px-2.5 py-1.5">
-                            <span className="text-[10px] text-ink-muted">
-                              目標株価{" "}
-                            </span>
-                            <strong className="text-ink">
-                              {formatCurrency(
-                                currentNote.targetPrice,
-                                selectedRow.primaryHolding.currency,
-                              )}
-                            </strong>
-                            {targetUpside !== null && (
-                              <span
-                                className={`ml-1.5 text-[10px] font-semibold ${
-                                  targetUpside >= 0 ? "text-gain" : "text-loss"
-                                }`}
-                              >
-                                ({formatPercent(targetUpside)})
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {currentNote.stopPrice && (
-                          <div className="rounded-lg bg-card px-2.5 py-1.5">
-                            <span className="text-[10px] text-ink-muted">
-                              見直しライン{" "}
-                            </span>
-                            <strong className="text-ink">
-                              {formatCurrency(
-                                currentNote.stopPrice,
-                                selectedRow.primaryHolding.currency,
-                              )}
-                            </strong>
-                            {stopBuffer !== null && (
-                              <span className="ml-1.5 text-[10px] text-ink-muted">
-                                ({formatPercent(stopBuffer)})
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {currentNote.thesis && (
-                      <p className="whitespace-pre-wrap rounded-lg bg-card px-3 py-2 text-xs leading-relaxed text-ink">
-                        {currentNote.thesis}
-                      </p>
-                    )}
-                    <div className="text-right text-[10px] text-ink-muted">
-                      更新日: {formatDateJP(currentNote.updatedAt)}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="mt-1.5 text-[11px] text-ink-muted">
-                    購入理由や目標株価・見直しラインを記録しておくと、相場変動時の振り返りに役立ちます。
-                  </p>
-                )}
-              </div>
+              <SymbolNoteSection
+                key={selectedSymKey}
+                symbolKey={selectedSymKey}
+                currency={selectedRow.primaryHolding.currency}
+                currentPrice={selectedRow.currentPrice}
+                note={currentNote}
+                onSave={upsertSymbolNote}
+              />
 
               {/* Embedded Price Trend & Trade Timing Chart */}
               <div className="mt-5 border-t border-hairline pt-4">
@@ -3030,63 +2800,14 @@ export function HoldingsView() {
                 </div>
               </dl>
 
-              <div className="mt-5 border-t border-hairline pt-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-ink-secondary">
-                    この銘柄の直近売買記録
-                  </h3>
-                  <Link
-                    href={`/trades?q=${encodeURIComponent(
-                      selectedRow.primaryHolding.market === "FUND"
-                        ? selectedRow.primaryHolding.name
-                        : selectedRow.primaryHolding.symbol,
-                    )}`}
-                    className="text-xs font-semibold text-brand hover:underline"
-                  >
-                    売買記録で全件見る →
-                  </Link>
-                </div>
-
-                {selectedTrades.length === 0 ? (
-                  <p className="mt-2 text-xs text-ink-muted">
-                    この銘柄に紐づく売買記録はまだありません。
-                  </p>
-                ) : (
-                  <ul className="mt-2.5 space-y-2">
-                    {selectedTrades.map((trade) => (
-                      <li
-                        key={trade.id}
-                        className="flex items-center justify-between rounded-lg border border-hairline px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="tabular-nums text-ink-muted">
-                            {formatDateJP(trade.tradeDate)}
-                          </span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-semibold ${
-                              trade.side === "BUY"
-                                ? "bg-brand-soft text-brand"
-                                : "bg-amber-50 text-amber-800"
-                            }`}
-                          >
-                            {SIDE_LABELS[trade.side]}
-                          </span>
-                          <span className="tabular-nums text-ink">
-                            {formatQuantity(trade.quantity, trade.market)} ×{" "}
-                            {formatCurrency(trade.price, trade.currency)}
-                          </span>
-                        </div>
-                        <span className="tabular-nums font-semibold text-ink">
-                          {formatJpyMasked(
-                            trade.settlementAmountJpy,
-                            privacyMode,
-                          )}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              <StockRecentTradesSection
+                symbol={selectedRow.primaryHolding.symbol}
+                name={selectedRow.primaryHolding.name}
+                market={selectedRow.primaryHolding.market}
+                trades={selectedTrades}
+                privacyMode={privacyMode}
+                maxItems={5}
+              />
             </div>
           </div>
         );

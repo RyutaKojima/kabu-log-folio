@@ -43,6 +43,8 @@
 ```text
 .
 ├── .github/workflows/ci.yml      # GitHub Actions CI設定
+├── docs/
+│   └── ui-consistency-policy.md  # 保有銘柄・ウォッチリスト UI統一開発ポリシー
 ├── public/icons/                 # PWA・アプリアイコン一式
 ├── src/
 │   ├── app/
@@ -62,6 +64,10 @@
 ├── vitest.config.ts
 └── vercel.json                   # Vercel デプロイ設定（東京リージョン: hnd1）
 ```
+
+## 開発ポリシー
+
+- **保有中銘柄・ウォッチリストの UI 統一**: 取得単価・保有数量・目標買値などそれぞれの状態に固有の情報を除き、カード表示・詳細モーダルの構成・セクション順序・操作感・共通コンポーネント（`StockIdentityBadges` / `StockDetailHeader` / `SymbolNoteSection` / `ExternalStockLinks` / `YutaiSection` / `StockPriceChart` / `StockRecentTradesSection`）を統一します。詳細は [docs/ui-consistency-policy.md](docs/ui-consistency-policy.md) を参照してください。
 
 ## 開発コマンド
 
