@@ -30,7 +30,9 @@ import type {
   LiveQuotesResponse,
   Market,
   SectorLookupResponse,
+  ShareholderBenefit,
   WatchlistItem,
+  YutaiLookupResponse,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
@@ -134,6 +136,7 @@ export function HoldingsView() {
     deleteHolding,
     upsertSymbolNote,
     upsertShareholderBenefit,
+    mergeShareholderBenefits,
     deleteShareholderBenefit,
   } = usePortfolio();
 
@@ -169,6 +172,7 @@ export function HoldingsView() {
   // B1 & #8: Live Quotes & Sector Auto-fill state
   const [isUpdatingQuotes, setIsUpdatingQuotes] = useState(false);
   const [isAutoFillingSectors, setIsAutoFillingSectors] = useState(false);
+  const [isAutoFillingYutai, setIsAutoFillingYutai] = useState(false);
   const [quoteStatusMsg, setQuoteStatusMsg] = useState<{
     tone: "ok" | "warn" | "error";
     text: string;
@@ -966,6 +970,110 @@ export function HoldingsView() {
     }
   };
 
+  const jpHoldingCount = useMemo(
+    () =>
+      new Set(
+        holdings
+          .filter((h) => h.market === "JP" && h.symbol.trim())
+          .map((h) => getDividendSymbolKey(h)),
+      ).size,
+    [holdings],
+  );
+
+  const handleAutoFillYutai = async () => {
+    if (isAutoFillingYutai) return;
+    const byKey = new Map<string, { symbolKey: string; symbol: string; shares: number }>();
+    for (const h of holdings) {
+      if (h.market !== "JP" || !h.symbol.trim()) continue;
+      const key = getDividendSymbolKey(h);
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.shares += h.quantity;
+      } else {
+        byKey.set(key, {
+          symbolKey: key,
+          symbol: h.symbol.trim().toUpperCase(),
+          shares: h.quantity,
+        });
+      }
+    }
+    const targets = Array.from(byKey.values());
+    if (targets.length === 0) {
+      setQuoteStatusMsg({
+        tone: "warn",
+        text: "優待自動取得の対象となる日本株がありません。",
+      });
+      return;
+    }
+
+    setIsAutoFillingYutai(true);
+    setQuoteStatusMsg(null);
+    try {
+      const res = await fetch("/api/yutai-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: targets }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as YutaiLookupResponse;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const toMerge: ShareholderBenefit[] = [];
+      let noBenefitCount = 0;
+
+      for (const item of data.results) {
+        if (item.status === "ok") {
+          toMerge.push({
+            symbolKey: item.symbolKey,
+            annualValueJpy: item.annualValueJpy ?? 0,
+            rightsMonths: item.rightsMonths ?? [],
+            description: item.description ?? "",
+            minShares: item.minShares,
+            longTermCondition: item.longTermCondition,
+            source: "auto",
+            updatedAt: todayIso,
+          });
+        } else if (item.status === "no_benefit") {
+          noBenefitCount += 1;
+        }
+      }
+
+      const { appliedCount, skippedManualCount } = mergeShareholderBenefits(
+        toMerge,
+        { overwriteManual: false },
+      );
+
+      if (appliedCount === 0 && skippedManualCount === 0) {
+        setQuoteStatusMsg({
+          tone: "warn",
+          text:
+            noBenefitCount > 0
+              ? `保有日本株 ${targets.length}銘柄を確認しましたが、新規の優待情報はありませんでした（優待なし ${noBenefitCount}件）。`
+              : "優待情報を取得できませんでした。各銘柄の詳細モーダルから個別取得または手入力できます。",
+        });
+      } else {
+        const parts: string[] = [];
+        if (appliedCount > 0) parts.push(`${appliedCount}銘柄を更新`);
+        if (noBenefitCount > 0) parts.push(`優待なし ${noBenefitCount}件`);
+        if (skippedManualCount > 0) {
+          parts.push(`手動設定を保護 ${skippedManualCount}件`);
+        }
+        setQuoteStatusMsg({
+          tone: "ok",
+          text: `株主優待情報を自動取得しました（${parts.join("・")}）。`,
+        });
+      }
+    } catch {
+      setQuoteStatusMsg({
+        tone: "error",
+        text: "株主優待情報の取得中にエラーが発生しました。",
+      });
+    } finally {
+      setIsAutoFillingYutai(false);
+    }
+  };
+
   const handleConvertWatchlistToHolding = (item: WatchlistItem) => {
     const priceStr =
       typeof item.currentPrice === "number"
@@ -1208,6 +1316,18 @@ export function HoldingsView() {
                     ? `セクター自動補完 (${unclassifiedSectorCount})`
                     : "セクター自動補完"}
               </button>
+              {jpHoldingCount > 0 && (
+                <button
+                  type="button"
+                  id="holdings-autofill-yutai"
+                  onClick={() => void handleAutoFillYutai()}
+                  disabled={isAutoFillingYutai}
+                  title="保有する日本株の株主優待情報をYahoo!ファイナンスJPから一括取得します（手動設定済みは保護）"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-card px-3 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:bg-subtle hover:text-ink disabled:opacity-60 sm:text-sm"
+                >
+                  {isAutoFillingYutai ? "優待取得中..." : "優待自動取得"}
+                </button>
+              )}
               <button
                 type="button"
                 id="holdings-add-manual"
@@ -2822,6 +2942,8 @@ export function HoldingsView() {
               {selectedRow.primaryHolding.market === "JP" && (
                 <YutaiSection
                   symbolKey={selectedSymKey}
+                  symbol={selectedRow.primaryHolding.symbol}
+                  holdingQuantity={selectedRow.quantity}
                   benefit={shareholderBenefits[selectedSymKey]}
                   marketValueJpy={selectedRow.marketValueJpy}
                   costJpy={selectedRow.costJpy}

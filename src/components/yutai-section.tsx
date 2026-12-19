@@ -7,12 +7,14 @@ import {
   formatPaymentMonths,
   formatPercent,
 } from "@/lib/format";
-import type { ShareholderBenefit } from "@/lib/types";
+import type { ShareholderBenefit, YutaiLookupItem } from "@/lib/types";
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 interface YutaiSectionProps {
   symbolKey: string;
+  symbol?: string;
+  holdingQuantity?: number;
   benefit?: ShareholderBenefit;
   marketValueJpy: number;
   costJpy: number;
@@ -24,6 +26,8 @@ interface YutaiSectionProps {
 
 export function YutaiSection({
   symbolKey,
+  symbol,
+  holdingQuantity,
   benefit,
   marketValueJpy,
   costJpy,
@@ -38,6 +42,12 @@ export function YutaiSection({
   const [descriptionDraft, setDescriptionDraft] = useState("");
   const [minSharesDraft, setMinSharesDraft] = useState("");
   const [longTermDraft, setLongTermDraft] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const [fetchFeedback, setFetchFeedback] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+    sourceUrl?: string;
+  } | null>(null);
 
   const startEdit = () => {
     setAnnualValueDraft(
@@ -51,7 +61,71 @@ export function YutaiSection({
       typeof benefit?.minShares === "number" ? String(benefit.minShares) : "100",
     );
     setLongTermDraft(benefit?.longTermCondition ?? "");
+    setFetchFeedback(null);
     setEditing(true);
+  };
+
+  const handleAutoFetch = async () => {
+    const code = (symbol ?? "").trim();
+    if (!code || fetching) return;
+    setFetching(true);
+    setFetchFeedback(null);
+    try {
+      const params = new URLSearchParams({ symbol: code });
+      if (typeof holdingQuantity === "number" && holdingQuantity > 0) {
+        params.set("shares", String(holdingQuantity));
+      }
+      const res = await fetch(`/api/yutai-info?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as YutaiLookupItem;
+      if (data.status === "ok") {
+        setAnnualValueDraft(
+          typeof data.annualValueJpy === "number" && data.annualValueJpy > 0
+            ? String(data.annualValueJpy)
+            : "",
+        );
+        setRightsMonthsDraft(
+          data.rightsMonths && data.rightsMonths.length > 0
+            ? [...data.rightsMonths]
+            : [3],
+        );
+        setDescriptionDraft(data.description ?? "");
+        setMinSharesDraft(
+          typeof data.minShares === "number" ? String(data.minShares) : "100",
+        );
+        setLongTermDraft(data.longTermCondition ?? "");
+        setEditing(true);
+        setFetchFeedback({
+          tone: data.annualValueJpy && data.annualValueJpy > 0 ? "ok" : "warn",
+          text:
+            data.annualValueJpy && data.annualValueJpy > 0
+              ? "優待情報を自動取得しました。内容と換算額を確認して「優待を保存」を押してください。"
+              : "優待内容・権利月を取得しました。金額が読み取れなかったため、年間換算額を手動で入力してください。",
+          sourceUrl: data.sourceUrl,
+        });
+      } else if (data.status === "no_benefit") {
+        setFetchFeedback({
+          tone: "warn",
+          text: "Yahoo!ファイナンスJP上に株主優待情報はありませんでした。",
+          sourceUrl: data.sourceUrl,
+        });
+      } else {
+        setFetchFeedback({
+          tone: "error",
+          text: data.message ?? "優待情報の取得に失敗しました。",
+          sourceUrl: data.sourceUrl,
+        });
+      }
+    } catch {
+      setFetchFeedback({
+        tone: "error",
+        text: "優待情報の取得中に通信エラーが発生しました。",
+      });
+    } finally {
+      setFetching(false);
+    }
   };
 
   const toggleMonth = (m: number) => {
@@ -82,8 +156,10 @@ export function YutaiSection({
           ? Math.round(minSharesNum)
           : undefined,
       longTermCondition: longTermDraft.trim() || undefined,
+      source: "manual",
       updatedAt: new Date().toISOString().slice(0, 10),
     });
+    setFetchFeedback(null);
     setEditing(false);
   };
 
@@ -96,8 +172,8 @@ export function YutaiSection({
 
   return (
     <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <h3 className="font-semibold text-ink-secondary">
             株主優待・総合利回り（配当＋優待）
           </h3>
@@ -106,28 +182,71 @@ export function YutaiSection({
               優待あり
             </span>
           )}
+          {benefit?.source === "auto" && (
+            <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-gain">
+              自動
+            </span>
+          )}
         </div>
-        {!editing && (
-          <div className="flex items-center gap-2.5">
-            {benefit && (
-              <button
-                type="button"
-                onClick={() => onDelete(symbolKey)}
-                className="text-[11px] font-medium text-ink-muted hover:text-loss hover:underline"
-              >
-                削除
-              </button>
-            )}
+        <div className="flex items-center gap-2.5">
+          {symbol?.trim() && (
             <button
               type="button"
-              onClick={startEdit}
-              className="text-[11px] font-semibold text-brand hover:underline"
+              id="yutai-auto-fetch-btn"
+              onClick={() => void handleAutoFetch()}
+              disabled={fetching}
+              className="rounded-md border border-brand/30 bg-brand-soft/60 px-2 py-0.5 text-[11px] font-semibold text-brand transition-colors hover:bg-brand-soft disabled:opacity-50"
             >
-              {benefit ? "編集する" : "優待を登録"}
+              {fetching ? "取得中..." : "自動取得"}
             </button>
-          </div>
-        )}
+          )}
+          {!editing && (
+            <>
+              {benefit && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(symbolKey)}
+                  className="text-[11px] font-medium text-ink-muted hover:text-loss hover:underline"
+                >
+                  削除
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={startEdit}
+                className="text-[11px] font-semibold text-brand hover:underline"
+              >
+                {benefit ? "編集する" : "優待を登録"}
+              </button>
+            </>
+          )}
+        </div>
       </div>
+
+      {fetchFeedback && (
+        <div
+          role="status"
+          className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+            fetchFeedback.tone === "ok"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : fetchFeedback.tone === "error"
+                ? "border-rose-200 bg-loss-bg text-loss"
+                : "border-amber-200 bg-amber-50 text-amber-900"
+          }`}
+        >
+          <span>{fetchFeedback.text}</span>
+          {fetchFeedback.sourceUrl && (
+            <a
+              href={fetchFeedback.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="shrink-0 font-semibold underline underline-offset-2"
+            >
+              Yahoo!で確認 →
+            </a>
+          )}
+        </div>
+      )}
 
       {editing ? (
         <form onSubmit={handleSubmit} className="mt-2.5 space-y-2.5">

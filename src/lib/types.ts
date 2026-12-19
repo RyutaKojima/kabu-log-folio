@@ -304,7 +304,27 @@ export interface ShareholderBenefit {
   description: string; // Benefit content summary
   minShares?: number; // Minimum shares required (e.g. 100)
   longTermCondition?: string; // e.g. "2年以上継続保有で増額"
+  source?: "auto" | "manual";
   updatedAt: string; // YYYY-MM-DD
+}
+
+export interface YutaiLookupItem {
+  symbolKey: string;
+  symbol: string;
+  status: "ok" | "no_benefit" | "unsupported" | "error";
+  annualValueJpy?: number;
+  rightsMonths?: number[];
+  description?: string;
+  minShares?: number;
+  longTermCondition?: string;
+  category?: string;
+  sourceUrl?: string;
+  message?: string;
+}
+
+export interface YutaiLookupResponse {
+  results: YutaiLookupItem[];
+  fetchedAt: string;
 }
 
 export interface SymbolEventOverride {
