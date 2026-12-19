@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { extractJpStockNameFromYahooHtml } from "@/lib/jp-stock-name";
 import type {
   Market,
   SectorLookupItem,
@@ -132,12 +133,79 @@ function translateYahooSector(
   }
 }
 
-async function lookupSingleSector(item: {
-  key: string;
-  symbol: string;
-  market: Market;
-  name?: string;
-}): Promise<SectorLookupItem> {
+async function fetchYahooJpStockName(
+  yahooTicker: string,
+): Promise<string | null> {
+  const url = `https://finance.yahoo.co.jp/quote/${encodeURIComponent(
+    yahooTicker,
+  )}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
+        Accept: "text/html",
+        "Accept-Language": "ja,en;q=0.5",
+      },
+      next: { revalidate: 86400 },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const html = await res.text();
+    return extractJpStockNameFromYahooHtml(html);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYahooSearchExact(yahooTicker: string): Promise<{
+  ok: boolean;
+  exact?: NonNullable<YahooSearchResponse["quotes"]>[number];
+}> {
+  const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+    yahooTicker,
+  )}&quotesCount=5&newsCount=0`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
+        Accept: "application/json",
+      },
+      next: { revalidate: 86400 },
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) return { ok: false };
+
+    const json = (await res.json()) as YahooSearchResponse;
+    const quotes = Array.isArray(json.quotes) ? json.quotes : [];
+    const exact =
+      quotes.find(
+        (q) => (q.symbol ?? "").toUpperCase() === yahooTicker.toUpperCase(),
+      ) ?? quotes[0];
+    return { ok: true, exact };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function lookupSingleSector(
+  item: {
+    key: string;
+    symbol: string;
+    market: Market;
+    name?: string;
+  },
+  options: { includeJapaneseName?: boolean } = {},
+): Promise<SectorLookupItem> {
   if (item.market === "FUND") {
     return {
       key: item.key,
@@ -163,85 +231,63 @@ async function lookupSingleSector(item: {
     };
   }
 
-  const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
-    yahooTicker,
-  )}&quotesCount=5&newsCount=0`;
+  const shouldFetchJpName =
+    item.market === "JP" &&
+    (Boolean(options.includeJapaneseName) || !item.name?.trim());
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
-        Accept: "application/json",
-      },
-      next: { revalidate: 86400 },
-    });
-    clearTimeout(timer);
+  const [searchResult, jpName] = await Promise.all([
+    fetchYahooSearchExact(yahooTicker),
+    shouldFetchJpName ? fetchYahooJpStockName(yahooTicker) : Promise.resolve(null),
+  ]);
 
-    if (!res.ok) {
+  const exact = searchResult.exact;
+  if (!exact) {
+    if (jpName) {
       return {
         key: item.key,
         symbol: item.symbol,
         market: item.market,
-        status: "error",
+        status: "ok",
+        shortName: jpName,
       };
     }
-
-    const json = (await res.json()) as YahooSearchResponse;
-    const quotes = Array.isArray(json.quotes) ? json.quotes : [];
-    const exact =
-      quotes.find(
-        (q) => (q.symbol ?? "").toUpperCase() === yahooTicker.toUpperCase(),
-      ) ?? quotes[0];
-
-    if (!exact) {
-      return {
-        key: item.key,
-        symbol: item.symbol,
-        market: item.market,
-        status: "not_found",
-      };
-    }
-
-    const displayName = exact.longname || exact.shortname || item.name || "";
-    const sector = translateYahooSector(
-      exact.sector || exact.sectorDisp,
-      exact.industry || exact.industryDisp,
-      exact.quoteType,
-      displayName,
-      item.symbol,
-      item.market,
-    );
-
-    if (!sector && !displayName) {
-      return {
-        key: item.key,
-        symbol: item.symbol,
-        market: item.market,
-        status: "not_found",
-      };
-    }
-
     return {
       key: item.key,
       symbol: item.symbol,
       market: item.market,
-      status: sector ? "ok" : "not_found",
-      sector,
-      shortName: exact.longname || exact.shortname,
-      quoteType: exact.quoteType,
-    };
-  } catch {
-    return {
-      key: item.key,
-      symbol: item.symbol,
-      market: item.market,
-      status: "error",
+      status: searchResult.ok ? "not_found" : "error",
     };
   }
+
+  const resolvedShortName = jpName || exact.longname || exact.shortname;
+  const displayName = resolvedShortName || item.name || "";
+  const sector = translateYahooSector(
+    exact.sector || exact.sectorDisp,
+    exact.industry || exact.industryDisp,
+    exact.quoteType,
+    displayName,
+    item.symbol,
+    item.market,
+  );
+
+  if (!sector && !displayName) {
+    return {
+      key: item.key,
+      symbol: item.symbol,
+      market: item.market,
+      status: "not_found",
+    };
+  }
+
+  return {
+    key: item.key,
+    symbol: item.symbol,
+    market: item.market,
+    status: sector || jpName ? "ok" : "not_found",
+    sector,
+    shortName: resolvedShortName,
+    quoteType: exact.quoteType,
+  };
 }
 
 interface RequestBody {
@@ -251,6 +297,7 @@ interface RequestBody {
     market?: string;
     name?: string;
   }>;
+  includeJapaneseName?: boolean;
 }
 
 export async function POST(request: NextRequest) {
@@ -265,6 +312,7 @@ export async function POST(request: NextRequest) {
   }
 
   const rawItems = Array.isArray(body.items) ? body.items : [];
+  const includeJapaneseName = body.includeJapaneseName === true;
   const deduped: Array<{
     key: string;
     symbol: string;
@@ -298,7 +346,9 @@ export async function POST(request: NextRequest) {
         while (cursor < deduped.length) {
           const idx = cursor;
           cursor += 1;
-          results[idx] = await lookupSingleSector(deduped[idx]);
+          results[idx] = await lookupSingleSector(deduped[idx], {
+            includeJapaneseName,
+          });
         }
       }),
     );
