@@ -21,6 +21,7 @@ import type {
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
+import { ExternalStockLinks } from "./external-stock-links";
 import { StockPriceChart } from "./stock-price-chart";
 
 type WatchlistSortField = "target_gap" | "yield" | "day_change" | "added";
@@ -908,6 +909,12 @@ export function WatchlistPanel({
                   )}
                 </div>
               </div>
+
+              <ExternalStockLinks
+                market={item.market}
+                symbol={item.symbol}
+                name={item.name}
+              />
 
               {item.memo && (
                 <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5">
