@@ -350,6 +350,12 @@ export interface PortfolioBackupPayload {
     usdJpyRate: number;
     usdJpyPrevClose?: number;
     dataMode: DataMode;
+    settings?: {
+      themeMode?: ThemeMode;
+      privacyMode?: boolean;
+      dividendIncludeFunds?: boolean;
+    };
+    viewState?: Record<string, unknown>;
   };
 }
 

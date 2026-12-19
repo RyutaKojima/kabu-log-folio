@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { evaluateBackupReminder } from "@/lib/backup-reminder";
 import { formatDateTimeJP } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type { DataMode, ThemeMode } from "@/lib/types";
@@ -232,6 +233,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     usdJpyRate,
     lastJsonBackupAt,
     backupReminderDismissedAt,
+    lastPortfolioMutationAt,
+    unsavedChangeCount,
+    unsavedChangeSummary,
     privacyMode,
     themeMode,
     dataMode,
@@ -324,9 +328,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       const text = await file.text();
       const result = importBackupJson(text);
       if (result.ok) {
+        const extras: string[] = [];
+        if (result.counts.restoredSettings) extras.push("設定含む");
+        if (result.counts.viewStateCount > 0) {
+          extras.push(`表示設定 ${result.counts.viewStateCount}件`);
+        }
+        const suffix = extras.length > 0 ? ` / ${extras.join(" / ")}` : "";
         setBackupFeedback({
           tone: "success",
-          text: `復元しました（保有 ${result.counts.holdings}件 / ウォッチ ${result.counts.watchlist}件 / 売買 ${result.counts.trades}件 / 配当 ${result.counts.dividends}件 / 銘柄メモ ${result.counts.symbolNotes}件）。`,
+          text: `復元しました（保有 ${result.counts.holdings}件 / ウォッチ ${result.counts.watchlist}件 / 売買 ${result.counts.trades}件 / 配当 ${result.counts.dividends}件 / 銘柄メモ ${result.counts.symbolNotes}件${suffix}）。`,
         });
         flashStatus("バックアップ復元");
       } else {
@@ -380,29 +390,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       watchlist.length > 0);
   const noteCount = Object.keys(symbolNotes).length;
 
-  const backupReminder = (() => {
-    if (clientNowMs <= 0 || !hasRealData) {
-      return { show: false as const, daysSinceBackup: null as number | null };
-    }
-    if (backupReminderDismissedAt) {
-      const dismissedMs = new Date(backupReminderDismissedAt).getTime();
-      if (
-        Number.isFinite(dismissedMs) &&
-        clientNowMs - dismissedMs < 7 * 86_400_000
-      ) {
-        return { show: false as const, daysSinceBackup: null as number | null };
-      }
-    }
-    if (!lastJsonBackupAt) {
-      return { show: true as const, daysSinceBackup: null as number | null };
-    }
-    const lastMs = new Date(lastJsonBackupAt).getTime();
-    if (!Number.isFinite(lastMs)) {
-      return { show: true as const, daysSinceBackup: null as number | null };
-    }
-    const days = Math.floor((clientNowMs - lastMs) / 86_400_000);
-    return { show: days >= 14, daysSinceBackup: days };
-  })();
+  const backupReminder = evaluateBackupReminder({
+    clientNowMs,
+    hasRealData,
+    lastJsonBackupAt,
+    backupReminderDismissedAt,
+    lastPortfolioMutationAt,
+    unsavedChangeCount,
+    unsavedChangeSummary,
+  });
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
@@ -567,9 +563,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               type="button"
               id="desktop-open-backup"
               onClick={openBackupModal}
-              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-hairline bg-card px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary transition-colors hover:border-brand hover:bg-brand-soft hover:text-brand"
+              className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                unsavedChangeCount > 0
+                  ? "border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80"
+                  : "border-hairline bg-card text-ink-secondary hover:border-brand hover:bg-brand-soft hover:text-brand"
+              }`}
             >
               <span>JSONバックアップ / 復元</span>
+              {unsavedChangeCount > 0 && (
+                <span className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
+                  未保存 {unsavedChangeCount}
+                </span>
+              )}
             </button>
 
             <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
@@ -635,8 +640,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               setMobileSettingsOpen(true);
             }}
             aria-label="データ管理・為替・テーマ設定を開く"
-            className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary active:bg-subtle"
+            className="relative inline-flex items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary active:bg-subtle"
           >
+            {unsavedChangeCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-card"
+              />
+            )}
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -665,11 +676,26 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="mb-5 flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="leading-relaxed">
-                <span className="font-bold">ローカルデータのバックアップ推奨:</span>{" "}
-                {backupReminder.daysSinceBackup === null
-                  ? "実データが登録されていますが、まだJSONバックアップが保存されていません。"
-                  : `前回のJSONバックアップから ${backupReminder.daysSinceBackup}日 経過しています。`}{" "}
-                ブラウザのデータ消去や端末紛失に備えてJSON保存をおすすめします。
+                {backupReminder.reason === "unsaved_changes" ? (
+                  <>
+                    <span className="font-bold">
+                      未バックアップの変更があります（{backupReminder.unsavedChangeCount}件
+                      {backupReminder.unsavedChangeSummary
+                        ? `・最新: ${backupReminder.unsavedChangeSummary}`
+                        : ""}
+                      ）:
+                    </span>{" "}
+                    銘柄・ウォッチリストの変更内容を忘れないよう、設定・画面表示設定とあわせてJSON保存をおすすめします。
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold">ローカルデータのバックアップ推奨:</span>{" "}
+                    {backupReminder.daysSinceBackup === null
+                      ? "実データが登録されていますが、まだJSONバックアップが保存されていません。"
+                      : `前回のJSONバックアップから ${backupReminder.daysSinceBackup}日 経過しています。`}{" "}
+                    ブラウザのデータ消去や端末紛失に備えてJSON保存をおすすめします。
+                  </>
+                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <button
@@ -694,7 +720,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                   onClick={dismissBackupReminder}
                   className="rounded-lg px-2 py-1.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100/70"
                 >
-                  あとで（7日間非表示）
+                  {backupReminder.reason === "unsaved_changes"
+                    ? "あとで（次の変更まで非表示）"
+                    : "あとで（7日間非表示）"}
                 </button>
               </div>
             </div>
@@ -870,9 +898,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                 type="button"
                 id="mobile-open-backup"
                 onClick={openBackupModal}
-                className="w-full rounded-xl border border-brand/30 bg-brand-soft/60 px-4 py-2.5 text-xs font-semibold text-brand"
+                className={`flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+                  unsavedChangeCount > 0
+                    ? "border-amber-300 bg-amber-50/80 text-amber-900"
+                    : "border-brand/30 bg-brand-soft/60 text-brand"
+                }`}
               >
-                JSONバックアップ / 復元を開く
+                <span>JSONバックアップ / 復元を開く</span>
+                {unsavedChangeCount > 0 && (
+                  <span className="tabular-nums rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] leading-none font-bold text-white">
+                    未保存 {unsavedChangeCount}件
+                  </span>
+                )}
               </button>
             </div>
 
@@ -926,7 +963,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   JSONバックアップ / 世代スナップショット復元
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  端末間の移行やキャッシュ削除に備えたJSON保存と、ブラウザ内（IndexedDB）に自動記録される直近世代からの復元が行えます。
+                  保有・ウォッチ・売買・配当・メモ・各種設定（テーマ/プライバシー/NISA枠等）・画面表示設定（フィルタ/並び順/目標試算等）のJSON保存と、IndexedDBの直近世代からの復元が行えます。
                 </p>
               </div>
               <button
@@ -947,6 +984,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                   : "未実施"}
               </span>
             </div>
+
+            {unsavedChangeCount > 0 && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950">
+                <span className="font-semibold">
+                  未バックアップの変更: {unsavedChangeCount}件
+                  {unsavedChangeSummary ? `（最新: ${unsavedChangeSummary}）` : ""}
+                </span>
+                <span className="text-[10px] text-amber-800">
+                  JSON保存で解消
+                </span>
+              </div>
+            )}
 
             <div className="tabular-nums mt-3 grid grid-cols-3 gap-2 rounded-xl bg-subtle/70 p-3 text-xs sm:grid-cols-5">
               <div>

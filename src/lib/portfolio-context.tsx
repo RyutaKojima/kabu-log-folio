@@ -38,6 +38,10 @@ import {
   applyTradeToHoldings,
   type HoldingSyncOutcome,
 } from "./trade-sync";
+import {
+  readAllViewStates,
+  restoreAllViewStates,
+} from "./use-persistent-state";
 import type {
   DataMode,
   DividendForecast,
@@ -82,10 +86,33 @@ interface PortfolioState {
   lastQuotesUpdatedAt: string | null;
   lastJsonBackupAt: string | null;
   backupReminderDismissedAt: string | null;
+  lastPortfolioMutationAt: string | null;
+  unsavedChangeCount: number;
+  unsavedChangeSummary: string | null;
   privacyMode: boolean;
   themeMode: ThemeMode;
   dataMode: DataMode;
   dividendIncludeFunds: boolean; // Dividends page: include mutual funds (FUND) in totals/charts/lists
+}
+
+const CLEAR_BACKUP_DIRTY = {
+  lastPortfolioMutationAt: null as string | null,
+  unsavedChangeCount: 0,
+  unsavedChangeSummary: null as string | null,
+};
+
+function withBackupDirty(
+  current: PortfolioState,
+  summary: string,
+): Pick<
+  PortfolioState,
+  "lastPortfolioMutationAt" | "unsavedChangeCount" | "unsavedChangeSummary"
+> {
+  return {
+    lastPortfolioMutationAt: new Date().toISOString(),
+    unsavedChangeCount: current.unsavedChangeCount + 1,
+    unsavedChangeSummary: summary,
+  };
 }
 
 const DEFAULT_STATE: PortfolioState = {
@@ -107,6 +134,7 @@ const DEFAULT_STATE: PortfolioState = {
   lastQuotesUpdatedAt: null,
   lastJsonBackupAt: null,
   backupReminderDismissedAt: null,
+  ...CLEAR_BACKUP_DIRTY,
   privacyMode: false,
   themeMode: "system",
   dataMode: "sample",
@@ -207,6 +235,12 @@ function buildBackupPayloadFromState(
       usdJpyRate: current.usdJpyRate,
       usdJpyPrevClose: current.usdJpyPrevClose ?? undefined,
       dataMode: current.dataMode,
+      settings: {
+        themeMode: current.themeMode,
+        privacyMode: current.privacyMode,
+        dividendIncludeFunds: current.dividendIncludeFunds,
+      },
+      viewState: readAllViewStates(),
     },
   };
 }
@@ -381,6 +415,20 @@ function readClientState(): PortfolioState {
         typeof parsed.backupReminderDismissedAt === "string"
           ? parsed.backupReminderDismissedAt
           : null,
+      lastPortfolioMutationAt:
+        typeof parsed.lastPortfolioMutationAt === "string"
+          ? parsed.lastPortfolioMutationAt
+          : null,
+      unsavedChangeCount:
+        typeof parsed.unsavedChangeCount === "number" &&
+        Number.isFinite(parsed.unsavedChangeCount) &&
+        parsed.unsavedChangeCount >= 0
+          ? Math.floor(parsed.unsavedChangeCount)
+          : 0,
+      unsavedChangeSummary:
+        typeof parsed.unsavedChangeSummary === "string"
+          ? parsed.unsavedChangeSummary
+          : null,
       privacyMode: Boolean(parsed.privacyMode),
       themeMode,
       dataMode,
@@ -450,6 +498,8 @@ export type BackupImportResult =
         dividends: number;
         symbolNotes: number;
         watchlist: number;
+        restoredSettings: boolean;
+        viewStateCount: number;
       };
     }
   | { ok: false; error: string };
@@ -628,6 +678,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           : undefined;
       writeClientState({
         ...current,
+        ...withBackupDirty(current, "取得為替レートを変更"),
         holdings: current.holdings.map((h) =>
           h.id === holdingId ? { ...h, avgFxRate: nextRate } : h,
         ),
@@ -790,6 +841,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         recordAutoGeneration("セクター一括補完前", current);
         writeClientState({
           ...current,
+          ...withBackupDirty(current, "セクター情報を更新"),
           holdings: nextHoldings,
           watchlist: nextWatchlist,
         });
@@ -804,6 +856,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "保有銘柄を追加"),
       holdings: [holding, ...current.holdings],
       dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
     });
@@ -813,6 +866,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "保有銘柄を編集"),
       holdings: current.holdings.map((h) => (h.id === holding.id ? holding : h)),
     });
   }, []);
@@ -822,6 +876,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     recordAutoGeneration("保有銘柄の削除前", current);
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "保有銘柄を削除"),
       holdings: current.holdings.filter((h) => h.id !== holdingId),
     });
   }, []);
@@ -856,8 +911,14 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      const dirtyPatch =
+        outcome && outcome.action !== "unchanged"
+          ? withBackupDirty(current, "売買記録から保有銘柄を更新")
+          : {};
+
       writeClientState({
         ...current,
+        ...dirtyPatch,
         holdings: nextHoldings,
         trades: nextTrades,
         dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
@@ -1007,6 +1068,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "ウォッチリストを追加"),
       watchlist: [item, ...current.watchlist],
       dataMode: current.dataMode === "empty" ? "real" : current.dataMode,
     });
@@ -1016,6 +1078,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "ウォッチリストを編集"),
       watchlist: current.watchlist.map((w) => (w.id === item.id ? item : w)),
     });
   }, []);
@@ -1024,6 +1087,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     writeClientState({
       ...current,
+      ...withBackupDirty(current, "ウォッチリストを削除"),
       watchlist: current.watchlist.filter((w) => w.id !== id),
     });
   }, []);
@@ -1153,6 +1217,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
       writeClientState({
         ...current,
+        ...withBackupDirty(current, "保有証券CSVを取込"),
         holdings: nextHoldings,
         trades: nextTrades,
         dividends: isFromSample ? [] : current.dividends,
@@ -1201,8 +1266,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     const current = readClientState();
     const undo = current.lastImportUndo;
     if (!undo) return false;
+    const dirtyPatch =
+      undo.kind === "SBI_HOLDINGS"
+        ? withBackupDirty(current, "保有取込を取消")
+        : {};
     writeClientState({
       ...current,
+      ...dirtyPatch,
       holdings: undo.previousHoldings,
       trades: undo.previousTrades,
       dividends: undo.previousDividends,
@@ -1295,6 +1365,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     (
       payload: PortfolioBackupPayload,
       reasonBeforeRestore: string,
+      options?: { markAsBackedUp?: boolean; dirtyReason?: string },
     ): BackupImportResult => {
       const body = payload.data;
       if (
@@ -1385,8 +1456,58 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
             ? "empty"
             : "real";
 
+      let restoredSettings = false;
+      let nextThemeMode = current.themeMode;
+      let nextPrivacyMode = current.privacyMode;
+      let nextDividendIncludeFunds = current.dividendIncludeFunds;
+      if (
+        body.settings &&
+        typeof body.settings === "object" &&
+        !Array.isArray(body.settings)
+      ) {
+        if (
+          body.settings.themeMode === "system" ||
+          body.settings.themeMode === "light" ||
+          body.settings.themeMode === "dark"
+        ) {
+          nextThemeMode = body.settings.themeMode;
+          restoredSettings = true;
+        }
+        if (typeof body.settings.privacyMode === "boolean") {
+          nextPrivacyMode = body.settings.privacyMode;
+          restoredSettings = true;
+        }
+        if (typeof body.settings.dividendIncludeFunds === "boolean") {
+          nextDividendIncludeFunds = body.settings.dividendIncludeFunds;
+          restoredSettings = true;
+        }
+      }
+
+      let viewStateCount = 0;
+      if (
+        body.viewState &&
+        typeof body.viewState === "object" &&
+        !Array.isArray(body.viewState)
+      ) {
+        viewStateCount = restoreAllViewStates(
+          body.viewState as Record<string, unknown>,
+          { replace: true },
+        );
+      }
+
+      const backupMetaPatch = options?.markAsBackedUp
+        ? {
+            lastJsonBackupAt: new Date().toISOString(),
+            backupReminderDismissedAt: null,
+            ...CLEAR_BACKUP_DIRTY,
+          }
+        : options?.dirtyReason
+          ? withBackupDirty(current, options.dirtyReason)
+          : {};
+
       writeClientState({
         ...current,
+        ...backupMetaPatch,
         holdings: nextHoldings,
         trades: nextTrades,
         dividends: nextDividends,
@@ -1402,6 +1523,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         lastImportUndo: null,
         usdJpyRate: nextRate,
         usdJpyPrevClose: nextPrevClose,
+        themeMode: nextThemeMode,
+        privacyMode: nextPrivacyMode,
+        dividendIncludeFunds: nextDividendIncludeFunds,
         dataMode: nextMode,
       });
 
@@ -1413,6 +1537,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           dividends: nextDividends.length,
           symbolNotes: Object.keys(nextNotes).length,
           watchlist: nextWatchlist.length,
+          restoredSettings,
+          viewStateCount,
         },
       };
     },
@@ -1427,6 +1553,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ...current,
       lastJsonBackupAt: nowIso,
       backupReminderDismissedAt: null,
+      ...CLEAR_BACKUP_DIRTY,
     });
     return JSON.stringify(payload, null, 2);
   }, []);
@@ -1450,6 +1577,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         return applyPayloadToState(
           parsed as PortfolioBackupPayload,
           "JSONバックアップ復元前",
+          { markAsBackedUp: true },
         );
       } catch {
         return {
@@ -1492,6 +1620,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       return applyPayloadToState(
         snapshot.payload,
         `世代復元前 (${snapshot.reason})`,
+        { dirtyReason: "世代スナップショットから復元" },
       );
     },
     [applyPayloadToState],
@@ -1524,6 +1653,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       lastQuotesUpdatedAt: null,
       lastJsonBackupAt: current.lastJsonBackupAt,
       backupReminderDismissedAt: current.backupReminderDismissedAt,
+      ...CLEAR_BACKUP_DIRTY,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
       dataMode: "empty",
@@ -1536,6 +1666,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     recordAutoGeneration("サンプルデータ復元前", current);
     writeClientState({
       ...DEFAULT_STATE,
+      ...CLEAR_BACKUP_DIRTY,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
       dividendIncludeFunds: current.dividendIncludeFunds,
