@@ -10,6 +10,7 @@ import {
   formatPaymentMonths,
   formatPercent,
   getDividendSymbolKey,
+  getEstimatedDividendTaxRate,
 } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
 import type {
@@ -17,12 +18,16 @@ import type {
   LiveQuotesResponse,
   Market,
   SectorLookupResponse,
+  ShareholderBenefit,
   WatchlistItem,
+  YutaiLookupItem,
+  YutaiLookupResponse,
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
 import { ExternalStockLinks } from "./external-stock-links";
 import { StockPriceChart } from "./stock-price-chart";
+import { YutaiSection } from "./yutai-section";
 
 type WatchlistSortField = "target_gap" | "yield" | "day_change" | "added";
 
@@ -52,6 +57,8 @@ const EMPTY_FORM: WatchlistFormState = {
 
 export interface EnrichedWatchlistItem {
   item: WatchlistItem;
+  symbolKey: string;
+  benefit?: ShareholderBenefit;
   dayChangeRatio: number | null;
   targetGapRatio: number | null; // (currentPrice - targetBuyPrice) / targetBuyPrice; <= 0 means reached target!
   priceDropNeededRatio: number | null; // (targetBuyPrice - currentPrice) / currentPrice
@@ -93,10 +100,15 @@ export function WatchlistPanel({
     trades,
     dividendForecasts,
     symbolNotes,
+    shareholderBenefits,
+    privacyMode,
     dataMode,
     addWatchlistItem,
     updateWatchlistItem,
     deleteWatchlistItem,
+    upsertShareholderBenefit,
+    deleteShareholderBenefit,
+    mergeShareholderBenefits,
   } = usePortfolio();
 
   const [marketFilter, setMarketFilter] = useState<"ALL" | Market>("ALL");
@@ -109,6 +121,13 @@ export function WatchlistPanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupMsg, setLookupMsg] = useState<string | null>(null);
+  const [pendingYutaiDraft, setPendingYutaiDraft] =
+    useState<ShareholderBenefit | null>(null);
+  const [isAutoFillingYutai, setIsAutoFillingYutai] = useState(false);
+  const [yutaiStatusMsg, setYutaiStatusMsg] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string | null>(
     null,
@@ -118,6 +137,7 @@ export function WatchlistPanel({
     setModalOpen(false);
     setFormError(null);
     setLookupMsg(null);
+    setPendingYutaiDraft(null);
   }, []);
 
   const closeDetail = useCallback(() => {
@@ -142,6 +162,9 @@ export function WatchlistPanel({
 
   const enriched = useMemo<EnrichedWatchlistItem[]>(() => {
     return watchlist.map((item) => {
+      const symbolKey = getDividendSymbolKey(item);
+      const benefit =
+        item.market === "JP" ? shareholderBenefits[symbolKey] : undefined;
       const cur =
         typeof item.currentPrice === "number" && item.currentPrice > 0
           ? item.currentPrice
@@ -176,6 +199,8 @@ export function WatchlistPanel({
 
       return {
         item,
+        symbolKey,
+        benefit,
         dayChangeRatio,
         targetGapRatio,
         priceDropNeededRatio,
@@ -185,7 +210,17 @@ export function WatchlistPanel({
         targetYield,
       };
     });
-  }, [watchlist]);
+  }, [watchlist, shareholderBenefits]);
+
+  const jpWatchlistCount = useMemo(
+    () =>
+      new Set(
+        watchlist
+          .filter((item) => item.market === "JP" && item.symbol.trim())
+          .map((item) => getDividendSymbolKey(item)),
+      ).size,
+    [watchlist],
+  );
 
   const stats = useMemo(() => {
     let reachedCount = 0;
@@ -252,7 +287,7 @@ export function WatchlistPanel({
   const selectedDetail = useMemo(() => {
     if (!selectedEntry) return null;
     const item = selectedEntry.item;
-    const symbolKey = getDividendSymbolKey(item);
+    const symbolKey = selectedEntry.symbolKey;
     const relatedTrades =
       item.market === "FUND"
         ? trades
@@ -267,6 +302,7 @@ export function WatchlistPanel({
     return {
       item,
       symbolKey,
+      benefit: selectedEntry.benefit,
       relatedTrades,
       forecast: dividendForecasts[symbolKey],
       note: symbolNotes[symbolKey],
@@ -277,6 +313,7 @@ export function WatchlistPanel({
     setForm(EMPTY_FORM);
     setFormError(null);
     setLookupMsg(null);
+    setPendingYutaiDraft(null);
     setModalOpen(true);
   };
 
@@ -301,7 +338,98 @@ export function WatchlistPanel({
     });
     setFormError(null);
     setLookupMsg(null);
+    setPendingYutaiDraft(null);
     setModalOpen(true);
+  };
+
+  const handleAutoFillYutai = async () => {
+    if (isAutoFillingYutai) return;
+    const byKey = new Map<string, { symbolKey: string; symbol: string }>();
+    for (const w of watchlist) {
+      if (w.market !== "JP" || !w.symbol.trim()) continue;
+      const key = getDividendSymbolKey(w);
+      if (!byKey.has(key)) {
+        byKey.set(key, {
+          symbolKey: key,
+          symbol: w.symbol.trim().toUpperCase(),
+        });
+      }
+    }
+    const targets = Array.from(byKey.values());
+    if (targets.length === 0) {
+      setYutaiStatusMsg({
+        tone: "warn",
+        text: "優待自動取得の対象となる日本株がありません。",
+      });
+      return;
+    }
+
+    setIsAutoFillingYutai(true);
+    setYutaiStatusMsg(null);
+    try {
+      const res = await fetch("/api/yutai-info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: targets }),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as YutaiLookupResponse;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const toMerge: ShareholderBenefit[] = [];
+      let noBenefitCount = 0;
+
+      for (const item of data.results) {
+        if (item.status === "ok") {
+          toMerge.push({
+            symbolKey: item.symbolKey,
+            annualValueJpy: item.annualValueJpy ?? 0,
+            rightsMonths: item.rightsMonths ?? [],
+            description: item.description ?? "",
+            minShares: item.minShares,
+            longTermCondition: item.longTermCondition,
+            source: "auto",
+            updatedAt: todayIso,
+          });
+        } else if (item.status === "no_benefit") {
+          noBenefitCount += 1;
+        }
+      }
+
+      const { appliedCount, skippedManualCount } = mergeShareholderBenefits(
+        toMerge,
+        { overwriteManual: false },
+      );
+
+      if (appliedCount === 0 && skippedManualCount === 0) {
+        setYutaiStatusMsg({
+          tone: "warn",
+          text:
+            noBenefitCount > 0
+              ? `ウォッチリストの日本株 ${targets.length}銘柄を確認しましたが、新規の優待情報はありませんでした（優待なし ${noBenefitCount}件）。`
+              : "優待情報を取得できませんでした。各銘柄の詳細モーダルから個別取得または手入力できます。",
+        });
+      } else {
+        const parts: string[] = [];
+        if (appliedCount > 0) parts.push(`${appliedCount}銘柄を更新`);
+        if (noBenefitCount > 0) parts.push(`優待なし ${noBenefitCount}件`);
+        if (skippedManualCount > 0) {
+          parts.push(`手動設定を保護 ${skippedManualCount}件`);
+        }
+        setYutaiStatusMsg({
+          tone: "ok",
+          text: `株主優待情報を自動取得しました（${parts.join("・")}）。`,
+        });
+      }
+    } catch {
+      setYutaiStatusMsg({
+        tone: "error",
+        text: "株主優待情報の取得中にエラーが発生しました。",
+      });
+    } finally {
+      setIsAutoFillingYutai(false);
+    }
   };
 
   const handleAutoLookupSymbol = async () => {
@@ -312,8 +440,9 @@ export function WatchlistPanel({
     }
     setLookupLoading(true);
     setLookupMsg(null);
+    setPendingYutaiDraft(null);
     try {
-      const [quoteRes, sectorRes, divRes] = await Promise.all([
+      const [quoteRes, sectorRes, divRes, yutaiRes] = await Promise.all([
         fetch("/api/quotes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -333,6 +462,11 @@ export function WatchlistPanel({
         fetch(
           `/api/dividend-info?symbol=${encodeURIComponent(sym)}&market=${encodeURIComponent(form.market)}`,
         ).catch(() => null),
+        form.market === "JP"
+          ? fetch(
+              `/api/yutai-info?symbol=${encodeURIComponent(sym)}`,
+            ).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const quoteData = quoteRes?.ok
@@ -344,24 +478,55 @@ export function WatchlistPanel({
       const divData = divRes?.ok
         ? ((await divRes.json()) as AutoDividendInfoItem)
         : null;
+      const yutaiData = yutaiRes?.ok
+        ? ((await yutaiRes.json()) as YutaiLookupItem)
+        : null;
 
       const qItem = quoteData?.quotes?.[0];
       const sItem = sectorData?.results?.[0];
 
       const filledParts: string[] = [];
+      if (sItem?.shortName && !form.name.trim()) {
+        filledParts.push("銘柄名");
+      }
+      if (qItem?.status === "ok" && typeof qItem.price === "number") {
+        filledParts.push("現在値");
+      }
+      if (sItem?.sector && !form.sector.trim()) {
+        filledParts.push("セクター");
+      }
+      if (
+        divData?.status === "ok" &&
+        typeof divData.annualDividendPerShare === "number" &&
+        !form.annualDividendPerShare.trim()
+      ) {
+        filledParts.push("予想配当");
+      }
+      if (yutaiData?.status === "ok") {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        setPendingYutaiDraft({
+          symbolKey: yutaiData.symbolKey,
+          annualValueJpy: yutaiData.annualValueJpy ?? 0,
+          rightsMonths: yutaiData.rightsMonths ?? [],
+          description: yutaiData.description ?? "",
+          minShares: yutaiData.minShares,
+          longTermCondition: yutaiData.longTermCondition,
+          source: "auto",
+          updatedAt: todayIso,
+        });
+        filledParts.push("優待情報");
+      }
+
       setForm((prev) => {
         const next = { ...prev, symbol: sym };
         if (sItem?.shortName && !prev.name.trim()) {
           next.name = sItem.shortName;
-          filledParts.push("銘柄名");
         }
         if (qItem?.status === "ok" && typeof qItem.price === "number") {
           next.currentPrice = String(qItem.price);
-          filledParts.push("現在値");
         }
         if (sItem?.sector && !prev.sector.trim()) {
           next.sector = sItem.sector;
-          filledParts.push("セクター");
         }
         if (
           divData?.status === "ok" &&
@@ -369,7 +534,6 @@ export function WatchlistPanel({
           !prev.annualDividendPerShare.trim()
         ) {
           next.annualDividendPerShare = String(divData.annualDividendPerShare);
-          filledParts.push("予想配当");
         }
         return next;
       });
@@ -452,6 +616,13 @@ export function WatchlistPanel({
       updateWatchlistItem(record);
     } else {
       addWatchlistItem(record);
+    }
+    if (
+      record.market === "JP" &&
+      pendingYutaiDraft &&
+      pendingYutaiDraft.symbolKey === getDividendSymbolKey(record)
+    ) {
+      mergeShareholderBenefits([pendingYutaiDraft], { overwriteManual: false });
     }
     closeModal();
   };
@@ -570,6 +741,18 @@ export function WatchlistPanel({
             >
               {isUpdatingQuotes ? "更新中..." : "株価更新"}
             </button>
+            {jpWatchlistCount > 0 && (
+              <button
+                type="button"
+                id="watchlist-autofill-yutai"
+                onClick={() => void handleAutoFillYutai()}
+                disabled={isAutoFillingYutai}
+                title="ウォッチリストの日本株の株主優待情報をYahoo!ファイナンスJPから一括取得します（手動設定済みは保護）"
+                className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-subtle hover:text-ink disabled:opacity-50"
+              >
+                {isAutoFillingYutai ? "優待取得中..." : "優待自動取得"}
+              </button>
+            )}
             <button
               type="button"
               id="watchlist-add-btn"
@@ -580,6 +763,28 @@ export function WatchlistPanel({
             </button>
           </div>
         </div>
+        {yutaiStatusMsg && (
+          <div
+            role="status"
+            className={`mt-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+              yutaiStatusMsg.tone === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : yutaiStatusMsg.tone === "error"
+                  ? "border-rose-200 bg-loss-bg text-loss"
+                  : "border-amber-200 bg-amber-50 text-amber-900"
+            }`}
+          >
+            <span>{yutaiStatusMsg.text}</span>
+            <button
+              type="button"
+              onClick={() => setYutaiStatusMsg(null)}
+              aria-label="通知を閉じる"
+              className="shrink-0 text-[11px] font-semibold opacity-70 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Watchlist Cards */}
@@ -636,6 +841,19 @@ export function WatchlistPanel({
                             {item.sector}
                           </span>
                         )}
+                        {entry.benefit &&
+                          (entry.benefit.annualValueJpy > 0 ||
+                            entry.benefit.rightsMonths.length > 0) && (
+                            <span
+                              title={
+                                entry.benefit.description ||
+                                "株主優待情報が登録されています"
+                              }
+                              className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                            >
+                              優待あり
+                            </span>
+                          )}
                         {entry.isReached && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                             目標買値到達
@@ -794,7 +1012,7 @@ export function WatchlistPanel({
 
       {/* Watchlist Detail Drawer */}
       {selectedDetail && (() => {
-        const { item, symbolKey, relatedTrades, forecast, note } =
+        const { item, symbolKey, benefit, relatedTrades, forecast, note } =
           selectedDetail;
         const targetGap = selectedEntry?.targetGapRatio ?? null;
         const targetYield = selectedEntry?.targetYield ?? null;
@@ -980,6 +1198,60 @@ export function WatchlistPanel({
                   </div>
                 </div>
               )}
+
+              {item.market === "JP" && (() => {
+                const refShares =
+                  benefit?.minShares && benefit.minShares > 0
+                    ? benefit.minShares
+                    : 100;
+                const curPrice =
+                  typeof item.currentPrice === "number" && item.currentPrice > 0
+                    ? item.currentPrice
+                    : 0;
+                const targetPrice =
+                  typeof item.targetBuyPrice === "number" &&
+                  item.targetBuyPrice > 0
+                    ? item.targetBuyPrice
+                    : 0;
+                const divPerShare =
+                  typeof item.annualDividendPerShare === "number" &&
+                  item.annualDividendPerShare > 0
+                    ? item.annualDividendPerShare
+                    : forecast && !forecast.noDividend
+                      ? forecast.annualDividendPerShare
+                      : 0;
+                const taxRate = getEstimatedDividendTaxRate("JP", "SPECIFIC");
+                const annualDividendNetJpy =
+                  divPerShare * refShares * (1 - taxRate);
+                const marketValueJpy = curPrice * refShares;
+                const costJpy =
+                  (targetPrice > 0 ? targetPrice : curPrice) * refShares;
+                const costYieldLabel =
+                  targetPrice > 0
+                    ? "総合利回り（目標時）"
+                    : "総合利回り（現在値）";
+                const referenceNote =
+                  targetPrice > 0
+                    ? `※ ${refShares.toLocaleString("ja-JP")}株保有・目標買値 ${formatCurrency(targetPrice, item.currency)} / 特定口座（税引後配当）で試算`
+                    : `※ ${refShares.toLocaleString("ja-JP")}株保有・特定口座（税引後配当）で試算`;
+
+                return (
+                  <YutaiSection
+                    key={item.id}
+                    symbolKey={symbolKey}
+                    symbol={item.symbol}
+                    benefit={benefit}
+                    marketValueJpy={marketValueJpy}
+                    costJpy={costJpy}
+                    annualDividendNetJpy={annualDividendNetJpy}
+                    privacyMode={privacyMode}
+                    costYieldLabel={costYieldLabel}
+                    referenceNote={referenceNote}
+                    onSave={upsertShareholderBenefit}
+                    onDelete={deleteShareholderBenefit}
+                  />
+                );
+              })()}
 
               <div className="mt-5 border-t border-hairline pt-4">
                 <div className="mb-2.5 flex items-center justify-between">
