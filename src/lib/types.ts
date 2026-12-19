@@ -153,14 +153,22 @@ export interface PricePoint {
   volume?: number;
 }
 
+export interface StockSplitEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  ratio: number; // e.g. 5 for 1->5 split, 0.2 for 5->1 reverse split
+  source: "auto" | "manual";
+}
+
 export interface PriceHistoryResponse {
   symbol: string;
   market: Market;
   currency: Currency;
   range: PriceHistoryRange;
-  source: "yahoo" | "simulated" | "trades_only";
+  source: "yahoo" | "fund_nav" | "simulated" | "trades_only";
   sourceLabel: string;
   points: PricePoint[];
+  splits?: StockSplitEvent[];
   note?: string;
 }
 
@@ -289,6 +297,39 @@ export interface PortfolioHistoryApiResponse {
   fetchedAt: string;
 }
 
+export interface ShareholderBenefit {
+  symbolKey: string; // Matches getDividendSymbolKey(holding)
+  annualValueJpy: number; // Estimated annual value in JPY
+  rightsMonths: number[]; // 1..12, e.g. [3] or [3, 9]
+  description: string; // Benefit content summary
+  minShares?: number; // Minimum shares required (e.g. 100)
+  longTermCondition?: string; // e.g. "2年以上継続保有で増額"
+  updatedAt: string; // YYYY-MM-DD
+}
+
+export interface SymbolEventOverride {
+  symbolKey: string; // Matches getDividendSymbolKey(holding)
+  nextEarningsDate?: string; // YYYY-MM-DD
+  nextExDividendDate?: string; // YYYY-MM-DD
+  memo?: string;
+  updatedAt: string; // YYYY-MM-DD
+}
+
+export interface CalendarEventApiItem {
+  symbolKey: string;
+  symbol: string;
+  market: Market;
+  status: "ok" | "not_found" | "error";
+  nextEarningsDate?: string; // YYYY-MM-DD
+  nextExDividendDate?: string; // YYYY-MM-DD
+  sourceLabel?: string;
+}
+
+export interface CalendarEventsApiResponse {
+  results: CalendarEventApiItem[];
+  fetchedAt: string;
+}
+
 export interface PortfolioBackupPayload {
   version: 1;
   app: "kabu-log-folio";
@@ -299,6 +340,9 @@ export interface PortfolioBackupPayload {
     dividends: DividendRecord[];
     dividendForecasts: Record<string, DividendForecast>;
     symbolNotes: Record<string, SymbolNote>;
+    shareholderBenefits?: Record<string, ShareholderBenefit>;
+    stockSplits?: Record<string, StockSplitEvent[]>;
+    symbolEvents?: Record<string, SymbolEventOverride>;
     watchlist?: WatchlistItem[];
     dailySnapshots?: PortfolioSnapshotPoint[];
     nisaConfig?: NisaQuotaConfig;

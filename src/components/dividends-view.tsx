@@ -135,6 +135,7 @@ export function DividendsView() {
     trades,
     dividends,
     dividendForecasts,
+    shareholderBenefits,
     usdJpyRate,
     privacyMode,
     dataMode,
@@ -359,6 +360,26 @@ export function DividendsView() {
       latestYearActualJpy,
     };
   }, [forecastRows, derivedFxMap, usdJpyRate, scopedDividends, availableYears]);
+
+  // Deduplicated shareholder benefit (yutai) annual value across JP holdings
+  const yutaiSummary = useMemo(() => {
+    const seen = new Set<string>();
+    let count = 0;
+    let totalAnnualBenefitJpy = 0;
+    for (const h of holdings) {
+      if (h.market !== "JP") continue;
+      const key = getDividendSymbolKey(h);
+      if (seen.has(key)) continue;
+      const benefit = shareholderBenefits[key];
+      if (!benefit || !Number.isFinite(benefit.annualValueJpy) || benefit.annualValueJpy <= 0) {
+        continue;
+      }
+      seen.add(key);
+      count += 1;
+      totalAnnualBenefitJpy += benefit.annualValueJpy;
+    }
+    return { count, totalAnnualBenefitJpy };
+  }, [holdings, shareholderBenefits]);
 
   // Monthly breakdown for chart (1..12)
   const monthlyData = useMemo(() => {
@@ -1188,6 +1209,40 @@ export function DividendsView() {
           </div>
         </div>
       </div>
+
+      {/* Shareholder Benefit (Yutai) Summary Bar */}
+      {yutaiSummary.count > 0 && (
+        <div
+          id="yutai-income-summary"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-ink"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+              株主優待 {yutaiSummary.count}銘柄
+            </span>
+            <span className="tabular-nums text-ink-secondary">
+              年間優待換算{" "}
+              <strong className="font-semibold text-ink">
+                {formatJpyMasked(yutaiSummary.totalAnnualBenefitJpy, privacyMode)}
+              </strong>
+              {" ＋ "}予想配当（税引後）{" "}
+              <strong className="font-semibold text-ink">
+                {formatJpyMasked(kpis.annualNetJpy, privacyMode)}
+              </strong>
+            </span>
+          </div>
+          <div className="tabular-nums font-bold text-amber-900">
+            総合インカム{" "}
+            {formatJpyMasked(
+              kpis.annualNetJpy + yutaiSummary.totalAnnualBenefitJpy,
+              privacyMode,
+            )}
+            <span className="ml-1 text-[11px] font-medium text-amber-700">
+              /年
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Dividend Goal Milestone & Future DRIP Simulator */}
       <DividendGoalSimulator

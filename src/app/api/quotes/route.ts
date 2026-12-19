@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isValidJpFundCode } from "@/lib/fund-nav";
+import { fetchFundLatestQuote } from "@/lib/fund-nav-server";
 import type {
   Currency,
   LiveQuoteItem,
@@ -150,15 +152,44 @@ async function fetchSingleStockQuote(
   market: Market,
 ): Promise<LiveQuoteItem> {
   const normalizedSymbol = symbol.trim().toUpperCase();
-  if (!normalizedSymbol || market === "FUND") {
+  if (!normalizedSymbol) {
     return {
       symbol: normalizedSymbol,
       market,
       status: "unsupported",
-      message:
-        market === "FUND"
-          ? "投資信託の基準価額は自動更新対象外です。"
-          : "銘柄コードがありません。",
+      message: "銘柄コードがありません。",
+    };
+  }
+
+  if (market === "FUND") {
+    if (!isValidJpFundCode(normalizedSymbol)) {
+      return {
+        symbol: normalizedSymbol,
+        market,
+        status: "unsupported",
+        message: "投資信託の基準価額自動更新には8桁の投信協会コードが必要です。",
+      };
+    }
+    const fundRes = await fetchFundLatestQuote(normalizedSymbol);
+    if (!fundRes.ok || typeof fundRes.price !== "number") {
+      return {
+        symbol: normalizedSymbol,
+        market,
+        status: "error",
+        message: fundRes.error ?? "基準価額の取得に失敗しました。",
+      };
+    }
+    return {
+      symbol: normalizedSymbol,
+      market,
+      status: "ok",
+      price: Math.round(fundRes.price),
+      prevClose:
+        typeof fundRes.prevClose === "number"
+          ? Math.round(fundRes.prevClose)
+          : undefined,
+      currency: "JPY",
+      marketTime: fundRes.marketTime,
     };
   }
 
@@ -227,7 +258,8 @@ export async function POST(request: NextRequest) {
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
     const key = `${market}|${symbol}`;
-    if (!symbol || market === "FUND" || seen.has(key)) continue;
+    if (!symbol || seen.has(key)) continue;
+    if (market === "FUND" && !isValidJpFundCode(symbol)) continue;
     seen.add(key);
     deduped.push({ symbol, market });
     if (deduped.length >= 60) break;

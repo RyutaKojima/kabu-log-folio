@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isValidJpFundCode } from "@/lib/fund-nav";
+import { fetchFundNavHistory } from "@/lib/fund-nav-server";
 import type {
   BenchmarkId,
   Market,
@@ -133,25 +135,35 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const stockTargets: Array<{ key: string; yahooTicker: string }> = [];
+  const stockTargets: Array<
+    | { kind: "stock"; key: string; yahooTicker: string }
+    | { kind: "fund"; key: string; fundCode: string }
+  > = [];
   const seen = new Set<string>();
   for (const item of Array.isArray(body.symbols) ? body.symbols : []) {
     const symbol = (item.symbol ?? "").trim().toUpperCase();
     const mRaw = (item.market ?? "JP").toUpperCase();
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
-    if (!symbol || market === "FUND") continue;
+    if (!symbol) continue;
     const key = `${market}|${symbol}`;
     if (seen.has(key)) continue;
-    const yahooTicker = toYahooTicker(symbol, market);
-    if (!yahooTicker) continue;
-    seen.add(key);
-    stockTargets.push({ key, yahooTicker });
+    if (market === "FUND") {
+      if (!isValidJpFundCode(symbol)) continue;
+      seen.add(key);
+      stockTargets.push({ kind: "fund", key, fundCode: symbol });
+    } else {
+      const yahooTicker = toYahooTicker(symbol, market);
+      if (!yahooTicker) continue;
+      seen.add(key);
+      stockTargets.push({ kind: "stock", key, yahooTicker });
+    }
     if (stockTargets.length >= 40) break;
   }
 
   type FetchTask =
     | { kind: "stock"; key: string; ticker: string }
+    | { kind: "fund"; key: string; fundCode: string }
     | { kind: "fx"; ticker: string }
     | { kind: "benchmark"; id: BenchmarkId; ticker: string };
 
@@ -162,11 +174,11 @@ export async function POST(request: NextRequest) {
       id,
       ticker: BENCHMARK_TICKERS[id],
     })),
-    ...stockTargets.map((t) => ({
-      kind: "stock" as const,
-      key: t.key,
-      ticker: t.yahooTicker,
-    })),
+    ...stockTargets.map((t) =>
+      t.kind === "fund"
+        ? { kind: "fund" as const, key: t.key, fundCode: t.fundCode }
+        : { kind: "stock" as const, key: t.key, ticker: t.yahooTicker },
+    ),
   ];
 
   const stockSeries: Record<string, SimpleClosePoint[]> = {};
@@ -182,6 +194,16 @@ export async function POST(request: NextRequest) {
         const idx = cursor;
         cursor += 1;
         const task = tasks[idx];
+        if (task.kind === "fund") {
+          const navPoints = await fetchFundNavHistory(task.fundCode, range);
+          if (navPoints.length >= 2) {
+            stockSeries[task.key] = navPoints.map((p) => ({
+              date: p.date,
+              close: p.close,
+            }));
+          }
+          continue;
+        }
         const points = await fetchYahooCloseSeries(task.ticker, range);
         if (task.kind === "fx") {
           usdJpySeries = points;
