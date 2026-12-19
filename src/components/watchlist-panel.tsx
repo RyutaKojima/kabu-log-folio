@@ -326,6 +326,7 @@ export function WatchlistPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             items: [{ key: sym, symbol: sym, market: form.market }],
+            includeJapaneseName: form.market === "JP",
           }),
         }).catch(() => null),
         fetch(
