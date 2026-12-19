@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import {
   MARKET_LABELS,
-  SIDE_LABELS,
   formatCurrency,
   formatDateJP,
+  formatJpyMasked,
   formatPaymentMonths,
   formatPercent,
   getDividendSymbolKey,
@@ -26,7 +26,13 @@ import type {
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
 import { ExternalStockLinks } from "./external-stock-links";
+import {
+  StockDetailHeader,
+  StockIdentityBadges,
+  StockRecentTradesSection,
+} from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
+import { SymbolNoteSection } from "./symbol-note-section";
 import { YutaiSection } from "./yutai-section";
 
 type WatchlistSortField = "target_gap" | "yield" | "day_change" | "added";
@@ -98,6 +104,7 @@ export function WatchlistPanel({
   const {
     watchlist,
     trades,
+    dividends,
     dividendForecasts,
     symbolNotes,
     shareholderBenefits,
@@ -106,6 +113,7 @@ export function WatchlistPanel({
     addWatchlistItem,
     updateWatchlistItem,
     deleteWatchlistItem,
+    upsertSymbolNote,
     upsertShareholderBenefit,
     deleteShareholderBenefit,
     mergeShareholderBenefits,
@@ -129,6 +137,7 @@ export function WatchlistPanel({
     text: string;
   } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [detailConfirmDelete, setDetailConfirmDelete] = useState(false);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string | null>(
     null,
   );
@@ -142,6 +151,7 @@ export function WatchlistPanel({
 
   const closeDetail = useCallback(() => {
     setSelectedWatchlistId(null);
+    setDetailConfirmDelete(false);
   }, []);
 
   useBodyScrollLock(modalOpen, closeModal);
@@ -299,15 +309,19 @@ export function WatchlistPanel({
                 trade.symbol.toUpperCase() === item.symbol.toUpperCase(),
             )
             .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate));
+    const receivedDividendJpy = dividends
+      .filter((record) => getDividendSymbolKey(record) === symbolKey)
+      .reduce((sum, record) => sum + record.netAmountJpy, 0);
     return {
       item,
       symbolKey,
       benefit: selectedEntry.benefit,
       relatedTrades,
       forecast: dividendForecasts[symbolKey],
+      receivedDividendJpy,
       note: symbolNotes[symbolKey],
     };
-  }, [selectedEntry, trades, dividendForecasts, symbolNotes]);
+  }, [selectedEntry, trades, dividends, dividendForecasts, symbolNotes]);
 
   const openCreateModal = () => {
     setForm(EMPTY_FORM);
@@ -825,22 +839,14 @@ export function WatchlistPanel({
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {item.market !== "FUND" && item.symbol && (
-                          <span className="font-mono text-xs font-bold text-brand">
-                            {item.symbol}
-                          </span>
-                        )}
-                        <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
-                          {MARKET_LABELS[item.market]}
-                        </span>
-                        {item.sector && (
-                          <span className="rounded border border-hairline px-1.5 py-0.5 text-[10px] text-ink-muted">
-                            {item.sector}
-                          </span>
-                        )}
+                      <StockIdentityBadges
+                        symbol={item.symbol}
+                        market={item.market}
+                        sector={item.sector}
+                        size="card"
+                      >
                         {entry.benefit &&
                           (entry.benefit.annualValueJpy > 0 ||
                             entry.benefit.rightsMonths.length > 0) && (
@@ -854,6 +860,11 @@ export function WatchlistPanel({
                               優待あり
                             </span>
                           )}
+                        {Boolean(symbolNotes[entry.symbolKey]) && (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            ノート
+                          </span>
+                        )}
                         {entry.isReached && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                             目標買値到達
@@ -864,28 +875,28 @@ export function WatchlistPanel({
                             あと +{((entry.targetGapRatio ?? 0) * 100).toFixed(1)}%
                           </span>
                         )}
-                      </div>
+                      </StockIdentityBadges>
                       <button
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
                           setSelectedWatchlistId(item.id);
                         }}
-                        className="mt-1 block max-w-full truncate text-left text-base font-bold text-ink hover:text-brand"
+                        className="mt-1 block max-w-full line-clamp-2 text-left text-sm font-bold text-ink hover:text-brand"
                       >
                         {item.name}
                       </button>
                     </div>
 
                     <div className="tabular-nums shrink-0 text-right">
-                      <div className="text-base font-bold text-ink">
+                      <div className="text-sm font-bold text-ink">
                         {typeof item.currentPrice === "number"
                           ? formatCurrency(item.currentPrice, item.currency)
                           : "現在値未設定"}
                       </div>
                       {entry.dayChangeRatio !== null && (
                         <div
-                          className={`text-[11px] font-semibold ${
+                          className={`mt-0.5 text-xs font-semibold ${
                             entry.dayChangeRatio >= 0
                               ? "text-gain"
                               : "text-loss"
@@ -1012,11 +1023,26 @@ export function WatchlistPanel({
 
       {/* Watchlist Detail Drawer */}
       {selectedDetail && (() => {
-        const { item, symbolKey, benefit, relatedTrades, forecast, note } =
-          selectedDetail;
+        const {
+          item,
+          symbolKey,
+          benefit,
+          relatedTrades,
+          forecast,
+          receivedDividendJpy,
+          note,
+        } = selectedDetail;
         const targetGap = selectedEntry?.targetGapRatio ?? null;
         const targetYield = selectedEntry?.targetYield ?? null;
         const currentYield = selectedEntry?.currentYield ?? null;
+        const dayChangeRatio = selectedEntry?.dayChangeRatio ?? null;
+        const annualDividendPerShare =
+          typeof item.annualDividendPerShare === "number" &&
+          item.annualDividendPerShare > 0
+            ? item.annualDividendPerShare
+            : forecast && !forecast.noDividend && forecast.annualDividendPerShare > 0
+              ? forecast.annualDividendPerShare
+              : null;
 
         return (
           <div
@@ -1040,165 +1066,272 @@ export function WatchlistPanel({
                 pullState={detailPullState}
                 progressRef={detailPullProgressRef}
               />
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {item.market !== "FUND" && item.symbol && (
-                      <span className="font-mono text-xs font-bold text-brand">
-                        {item.symbol}
+              {/* 1. Header */}
+              <StockDetailHeader
+                titleId="watchlist-detail-title"
+                symbol={item.symbol}
+                name={item.name}
+                market={item.market}
+                sector={item.sector}
+                closeButtonId="close-watchlist-detail"
+                onClose={closeDetail}
+                badges={
+                  <>
+                    {selectedEntry?.isReached && (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        目標買値到達
                       </span>
                     )}
-                    <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
-                      {MARKET_LABELS[item.market]}
-                    </span>
-                    {item.sector && (
-                      <span className="rounded border border-hairline px-1.5 py-0.5 text-[10px] text-ink-muted">
-                        {item.sector}
+                    {selectedEntry?.isNear && (
+                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                        あと +{((selectedEntry.targetGapRatio ?? 0) * 100).toFixed(1)}%
                       </span>
                     )}
-                  </div>
-                  <h2
-                    id="watchlist-detail-title"
-                    className="mt-1.5 truncate text-lg font-bold text-ink"
-                  >
-                    {item.name}
-                  </h2>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closeDetail();
-                      openEditModal(item);
-                    }}
-                    className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
-                  >
-                    編集
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeDetail}
-                    aria-label="閉じる"
-                    className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
+                  </>
+                }
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeDetail();
+                        onConvertToHolding(item);
+                      }}
+                      className="rounded-lg bg-brand-soft px-2.5 py-1.5 text-xs font-semibold text-brand transition-colors hover:bg-brand hover:text-white"
+                    >
+                      保有へ登録
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeDetail();
+                        openEditModal(item);
+                      }}
+                      className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-subtle hover:text-ink"
+                    >
+                      編集
+                    </button>
+                    {detailConfirmDelete ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteWatchlistItem(item.id);
+                            closeDetail();
+                          }}
+                          className="rounded-lg bg-loss px-2.5 py-1.5 text-xs font-semibold text-white"
+                        >
+                          削除確定
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailConfirmDelete(false)}
+                          className="rounded-lg px-2 py-1.5 text-xs text-ink-muted hover:bg-subtle"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setDetailConfirmDelete(true)}
+                        className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-loss transition-colors hover:bg-loss-bg"
+                      >
+                        削除
+                      </button>
+                    )}
+                  </>
+                }
+              />
 
-              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="rounded-lg bg-subtle/70 p-3">
-                  <div className="text-[11px] text-ink-muted">現在値</div>
-                  <div className="tabular-nums mt-1 font-bold text-ink">
+              {/* 2. Primary KPI Summary Box (Watchlist-specific) */}
+              <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-subtle/70 p-4 sm:grid-cols-4">
+                <div>
+                  <div className="text-xs text-ink-muted">現在値</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-ink">
                     {typeof item.currentPrice === "number"
                       ? formatCurrency(item.currentPrice, item.currency)
                       : "未設定"}
                   </div>
+                  {dayChangeRatio !== null && (
+                    <div
+                      className={`tabular-nums mt-0.5 text-[11px] font-semibold ${
+                        dayChangeRatio >= 0 ? "text-gain" : "text-loss"
+                      }`}
+                    >
+                      前日比 {formatPercent(dayChangeRatio)}
+                    </div>
+                  )}
                 </div>
-                <div className="rounded-lg bg-subtle/70 p-3">
-                  <div className="text-[11px] text-ink-muted">目標買値</div>
-                  <div className="tabular-nums mt-1 font-bold text-ink">
+                <div>
+                  <div className="text-xs text-ink-muted">目標買値</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-ink">
                     {typeof item.targetBuyPrice === "number"
                       ? formatCurrency(item.targetBuyPrice, item.currency)
                       : "未設定"}
                   </div>
                 </div>
-                <div className="rounded-lg bg-subtle/70 p-3">
-                  <div className="text-[11px] text-ink-muted">目標まで</div>
-                  <div className={`tabular-nums mt-1 font-bold ${selectedEntry?.isReached ? "text-gain" : "text-ink"}`}>
+                <div>
+                  <div className="text-xs text-ink-muted">目標まで</div>
+                  <div
+                    className={`tabular-nums mt-1 text-lg font-bold ${
+                      selectedEntry?.isReached ? "text-gain" : "text-ink"
+                    }`}
+                  >
                     {targetGap !== null
                       ? selectedEntry?.isReached
-                        ? `到達 (${formatPercent(targetGap)})`
+                        ? `到達`
                         : formatPercent(targetGap)
                       : "—"}
                   </div>
+                  {selectedEntry?.isReached && targetGap !== null && (
+                    <div className="tabular-nums mt-0.5 text-[11px] font-semibold text-gain">
+                      ({formatPercent(targetGap)})
+                    </div>
+                  )}
                 </div>
-                <div className="rounded-lg bg-subtle/70 p-3">
-                  <div className="text-[11px] text-ink-muted">想定配当利回り</div>
-                  <div className="tabular-nums mt-1 font-bold text-gain">
+                <div className="sm:text-right">
+                  <div className="text-xs text-ink-muted">想定配当利回り</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-gain">
                     {currentYield !== null
                       ? formatPercent(currentYield, false)
                       : "—"}
                   </div>
                   {targetYield !== null && (
-                    <div className="text-[10px] text-ink-muted">
+                    <div className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
                       目標時 {formatPercent(targetYield, false)}
                     </div>
                   )}
                 </div>
               </div>
 
+              {/* 3. External Stock Links */}
               <ExternalStockLinks
                 market={item.market}
                 symbol={item.symbol}
                 name={item.name}
               />
 
+              {/* 4. Watchlist Memo (Watchlist-specific) */}
               {item.memo && (
-                <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5">
-                  <h3 className="text-xs font-semibold text-ink-secondary">
+                <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5 text-xs">
+                  <h3 className="font-semibold text-ink-secondary">
                     ウォッチメモ
                   </h3>
-                  <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">
+                  <p className="mt-1.5 whitespace-pre-wrap rounded-lg bg-card px-3 py-2 text-xs leading-relaxed text-ink">
                     {item.memo}
                   </p>
                 </div>
               )}
 
-              {note && (
-                <div className="mt-4 rounded-xl border border-hairline bg-canvas/60 p-3.5">
-                  <h3 className="text-xs font-semibold text-ink-secondary">
-                    銘柄投資ノート
-                  </h3>
-                  {note.thesis && (
-                    <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-ink">
-                      {note.thesis}
-                    </p>
-                  )}
-                  {(typeof note.targetPrice === "number" ||
-                    typeof note.stopPrice === "number") && (
-                    <div className="tabular-nums mt-2 flex flex-wrap gap-2 text-xs">
-                      {typeof note.targetPrice === "number" && (
-                        <span className="rounded bg-card px-2 py-1 text-ink">
-                          目標株価 {formatCurrency(note.targetPrice, item.currency)}
-                        </span>
-                      )}
-                      {typeof note.stopPrice === "number" && (
-                        <span className="rounded bg-card px-2 py-1 text-ink">
-                          撤退ライン {formatCurrency(note.stopPrice, item.currency)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* 5. Shared Interactive Investment Note */}
+              <SymbolNoteSection
+                key={symbolKey}
+                symbolKey={symbolKey}
+                currency={item.currency}
+                currentPrice={item.currentPrice}
+                note={note}
+                onSave={upsertSymbolNote}
+              />
 
-              {forecast && (
-                <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-xl border border-hairline bg-canvas/60 p-3.5 text-xs">
+              {/* 6. Embedded Price Trend & Trade Timing Chart */}
+              <div className="mt-5 border-t border-hairline pt-4">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink-secondary">
+                    価格推移・売買タイミング
+                  </h3>
+                  <Link
+                    href={`/charts?symbol=${encodeURIComponent(symbolKey)}`}
+                    className="text-xs font-semibold text-brand hover:underline"
+                  >
+                    大きいチャートで見る →
+                  </Link>
+                </div>
+                <StockPriceChart
+                  key={item.id}
+                  symbol={item.symbol}
+                  name={item.name}
+                  market={item.market}
+                  currency={item.currency}
+                  currentPrice={item.currentPrice ?? 0}
+                  updatedAt={item.priceUpdatedAt ?? item.updatedAt}
+                  trades={relatedTrades}
+                  dataMode={dataMode}
+                  compact
+                />
+              </div>
+
+              {/* 7. Dividend Summary Section */}
+              <div className="mt-5 border-t border-hairline pt-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-ink-secondary">
+                    配当情報
+                  </h3>
+                  <Link
+                    href="/dividends"
+                    className="text-xs font-semibold text-brand hover:underline"
+                  >
+                    配当管理で編集・確認 →
+                  </Link>
+                </div>
+                <div className="mt-2.5 grid grid-cols-3 gap-2.5 rounded-xl bg-subtle/60 p-3 text-xs">
                   <div>
-                    <div className="text-[11px] text-ink-muted">年間予想配当</div>
-                    <div className="tabular-nums mt-0.5 font-bold text-gain">
-                      {forecast.noDividend
-                        ? "無配"
-                        : forecast.annualDividendPerShare > 0
-                          ? formatCurrency(
-                              forecast.annualDividendPerShare,
-                              forecast.currency,
-                            )
+                    <div className="text-[11px] text-ink-muted">1株年間予想</div>
+                    <div
+                      className={`tabular-nums mt-0.5 font-bold ${
+                        annualDividendPerShare !== null
+                          ? "text-gain"
+                          : "text-ink-secondary"
+                      }`}
+                    >
+                      {annualDividendPerShare !== null
+                        ? formatCurrency(annualDividendPerShare, item.currency)
+                        : forecast?.noDividend
+                          ? "無配"
                           : "未設定"}
                     </div>
+                    {forecast &&
+                      (forecast.noDividend ? (
+                        <div className="mt-0.5 text-[10px] text-ink-muted">
+                          直近1年実績なし（自動確認）
+                        </div>
+                      ) : (
+                        forecast.paymentMonths?.length > 0 && (
+                          <div className="mt-0.5 text-[10px] text-ink-muted">
+                            支払月: {formatPaymentMonths(forecast.paymentMonths)}
+                          </div>
+                        )
+                      ))}
                   </div>
                   <div>
-                    <div className="text-[11px] text-ink-muted">支払月</div>
-                    <div className="mt-0.5 font-medium text-ink">
-                      {forecast.paymentMonths?.length
-                        ? formatPaymentMonths(forecast.paymentMonths)
-                        : "未設定"}
+                    <div className="text-[11px] text-ink-muted">
+                      想定配当利回り
+                    </div>
+                    <div className="tabular-nums mt-0.5 font-bold text-ink">
+                      {currentYield !== null
+                        ? formatPercent(currentYield, false)
+                        : "—"}
+                    </div>
+                    {targetYield !== null && (
+                      <div className="tabular-nums mt-0.5 text-[10px] text-ink-muted">
+                        目標時 {formatPercent(targetYield, false)}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[11px] text-ink-muted">
+                      受取累計（実績）
+                    </div>
+                    <div className="tabular-nums mt-0.5 font-bold text-ink">
+                      {receivedDividendJpy > 0
+                        ? formatJpyMasked(receivedDividendJpy, privacyMode)
+                        : "—"}
                     </div>
                   </div>
                 </div>
-              )}
+              </div>
 
+              {/* 8. Shareholder Benefit Section (JP only) */}
               {item.market === "JP" && (() => {
                 const refShares =
                   benefit?.minShares && benefit.minShares > 0
@@ -1253,80 +1386,7 @@ export function WatchlistPanel({
                 );
               })()}
 
-              <div className="mt-5 border-t border-hairline pt-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-ink-secondary">
-                    価格推移・売買タイミング
-                  </h3>
-                  <Link
-                    href={`/charts?symbol=${encodeURIComponent(symbolKey)}`}
-                    className="text-xs font-semibold text-brand hover:underline"
-                  >
-                    大きいチャートで見る →
-                  </Link>
-                </div>
-                <StockPriceChart
-                  key={item.id}
-                  symbol={item.symbol}
-                  name={item.name}
-                  market={item.market}
-                  currency={item.currency}
-                  currentPrice={item.currentPrice ?? 0}
-                  updatedAt={item.priceUpdatedAt ?? item.updatedAt}
-                  trades={relatedTrades}
-                  dataMode={dataMode}
-                  compact
-                />
-              </div>
-
-              <div className="mt-5 border-t border-hairline pt-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-ink-secondary">
-                    この銘柄の直近売買記録
-                  </h3>
-                  <Link
-                    href={`/trades?q=${encodeURIComponent(
-                      item.market === "FUND" ? item.name : item.symbol,
-                    )}`}
-                    className="text-xs font-semibold text-brand hover:underline"
-                  >
-                    売買記録で全件見る →
-                  </Link>
-                </div>
-                {relatedTrades.length === 0 ? (
-                  <p className="mt-2 text-xs text-ink-muted">
-                    この銘柄に紐づく売買記録はまだありません。
-                  </p>
-                ) : (
-                  <ul className="mt-2.5 space-y-2">
-                    {relatedTrades.slice(0, 4).map((trade) => (
-                      <li
-                        key={trade.id}
-                        className="flex items-center justify-between rounded-lg border border-hairline px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="tabular-nums text-ink-muted">
-                            {formatDateJP(trade.tradeDate)}
-                          </span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-semibold ${
-                              trade.side === "BUY"
-                                ? "bg-brand-soft text-brand"
-                                : "bg-amber-50 text-amber-800"
-                            }`}
-                          >
-                            {SIDE_LABELS[trade.side]}
-                          </span>
-                        </div>
-                        <span className="tabular-nums font-medium text-ink">
-                          {formatCurrency(trade.price, trade.currency)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
+              {/* 9. Metadata List */}
               <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
                 <div className="flex justify-between py-2.5">
                   <dt className="text-ink-muted">登録日</dt>
@@ -1349,6 +1409,16 @@ export function WatchlistPanel({
                   </div>
                 )}
               </dl>
+
+              {/* 10. Recent Trades */}
+              <StockRecentTradesSection
+                symbol={item.symbol}
+                name={item.name}
+                market={item.market}
+                trades={relatedTrades}
+                privacyMode={privacyMode}
+                maxItems={5}
+              />
             </div>
           </div>
         );
