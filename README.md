@@ -36,7 +36,7 @@
 - **パッケージマネージャ**: npm
 - **テスト**: Vitest 4（ユニットテスト）
 - **Lint**: ESLint（`eslint-config-next`）
-- **CI**: GitHub Actions（PR作成時・`main` ブランチへのプッシュ時に `npm ci` / `npm run lint` / `npm test` / `npm run build` を実行）
+- **CI**: GitHub Actions（PR作成時・`main` ブランチへのプッシュ時に `npm ci` / `npm run lint` / `npm test` / `npm run build` を実行。あわせて gitleaks で履歴全体の秘密情報混入を検査）
 
 ## ディレクトリ構成
 
