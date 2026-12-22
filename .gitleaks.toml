@@ -1,0 +1,10 @@
+title = "kabu-log-folio gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "ドキュメント・サンプル内のプレースホルダーを除外"
+paths = [
+  '''\\.env\\.example$''',
+]
