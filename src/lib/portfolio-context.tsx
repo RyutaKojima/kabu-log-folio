@@ -63,6 +63,7 @@ import type {
   SymbolEventOverride,
   SymbolNote,
   ThemeMode,
+  ColorMode,
   Trade,
   WatchlistItem,
 } from "./types";
@@ -93,6 +94,7 @@ interface PortfolioState {
   unsavedChangeSummary: string | null;
   privacyMode: boolean;
   themeMode: ThemeMode;
+  colorMode: ColorMode;
   dataMode: DataMode;
   dividendIncludeFunds: boolean; // Dividends page: include mutual funds (FUND) in totals/charts/lists
 }
@@ -139,6 +141,7 @@ const DEFAULT_STATE: PortfolioState = {
   ...CLEAR_BACKUP_DIRTY,
   privacyMode: false,
   themeMode: "system",
+  colorMode: "default",
   dataMode: "sample",
   dividendIncludeFunds: true,
 };
@@ -239,6 +242,7 @@ function buildBackupPayloadFromState(
       dataMode: current.dataMode,
       settings: {
         themeMode: current.themeMode,
+        colorMode: current.colorMode,
         privacyMode: current.privacyMode,
         dividendIncludeFunds: current.dividendIncludeFunds,
       },
@@ -380,6 +384,11 @@ function readClientState(): PortfolioState {
         ? parsed.themeMode
         : "system";
 
+    const colorMode: ColorMode =
+      parsed.colorMode === "jp" || parsed.colorMode === "cvd"
+        ? parsed.colorMode
+        : "default";
+
     cachedClientState = {
       holdings,
       trades,
@@ -433,6 +442,7 @@ function readClientState(): PortfolioState {
           : null,
       privacyMode: Boolean(parsed.privacyMode),
       themeMode,
+      colorMode,
       dataMode,
       dividendIncludeFunds:
         typeof parsed.dividendIncludeFunds === "boolean"
@@ -507,6 +517,7 @@ interface PortfolioContextValue extends PortfolioState {
   setUsdJpyRate: (rate: number) => void;
   togglePrivacyMode: () => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setColorMode: (mode: ColorMode) => void;
   setDividendIncludeFunds: (include: boolean) => void;
   updateHoldingAvgFxRate: (holdingId: string, avgFxRate?: number) => void;
   applyLiveQuotes: (
@@ -621,6 +632,23 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", applyTheme);
   }, [state.themeMode]);
 
+  // Sync gain/loss color scheme (data attribute switches CSS variables)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    if (state.colorMode === "default") {
+      root.removeAttribute("data-color-mode");
+    } else {
+      root.setAttribute("data-color-mode", state.colorMode);
+    }
+    try {
+      // Mirrored outside the portfolio JSON so the init script can avoid a flash
+      window.localStorage.setItem("kabu-log-folio:color-mode", state.colorMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [state.colorMode]);
+
   // Automatically record/refresh today's portfolio valuation snapshot locally
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -669,6 +697,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   const setThemeMode = useCallback((mode: ThemeMode) => {
     const current = readClientState();
     writeClientState({ ...current, themeMode: mode });
+  }, []);
+
+  const setColorMode = useCallback((mode: ColorMode) => {
+    const current = readClientState();
+    if (current.colorMode === mode) return;
+    writeClientState({ ...current, colorMode: mode });
   }, []);
 
   const setDividendIncludeFunds = useCallback((include: boolean) => {
@@ -1506,6 +1540,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
       let restoredSettings = false;
       let nextThemeMode = current.themeMode;
+      let nextColorMode = current.colorMode;
       let nextPrivacyMode = current.privacyMode;
       let nextDividendIncludeFunds = current.dividendIncludeFunds;
       if (
@@ -1519,6 +1554,14 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           body.settings.themeMode === "dark"
         ) {
           nextThemeMode = body.settings.themeMode;
+          restoredSettings = true;
+        }
+        if (
+          body.settings.colorMode === "default" ||
+          body.settings.colorMode === "jp" ||
+          body.settings.colorMode === "cvd"
+        ) {
+          nextColorMode = body.settings.colorMode;
           restoredSettings = true;
         }
         if (typeof body.settings.privacyMode === "boolean") {
@@ -1573,6 +1616,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
           usdJpyRate: nextRate,
           usdJpyPrevClose: nextPrevClose,
           themeMode: nextThemeMode,
+          colorMode: nextColorMode,
           privacyMode: nextPrivacyMode,
           dividendIncludeFunds: nextDividendIncludeFunds,
           dataMode: nextMode,
@@ -1726,6 +1770,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ...CLEAR_BACKUP_DIRTY,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
+      colorMode: current.colorMode,
       dataMode: "empty",
       dividendIncludeFunds: current.dividendIncludeFunds,
     });
@@ -1739,6 +1784,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       ...CLEAR_BACKUP_DIRTY,
       privacyMode: current.privacyMode,
       themeMode: current.themeMode,
+      colorMode: current.colorMode,
       dividendIncludeFunds: current.dividendIncludeFunds,
     });
   }, []);
@@ -1750,6 +1796,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
+      setColorMode,
       setDividendIncludeFunds,
       updateHoldingAvgFxRate,
       applyLiveQuotes,
@@ -1800,6 +1847,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       setUsdJpyRate,
       togglePrivacyMode,
       setThemeMode,
+      setColorMode,
       setDividendIncludeFunds,
       updateHoldingAvgFxRate,
       applyLiveQuotes,

@@ -13,7 +13,7 @@ import { evaluateBackupReminder } from "@/lib/backup-reminder";
 import { useDriveSync } from "@/lib/drive-sync-context";
 import { formatDateTimeJP } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
-import type { DataMode, ThemeMode } from "@/lib/types";
+import type { ColorMode, DataMode, ThemeMode } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { GenerationSnapshotList } from "./generation-snapshot-list";
 import { GoogleDriveSyncPanel } from "./google-drive-sync-panel";
@@ -188,6 +188,13 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
   { value: "dark", label: "ダーク" },
 ];
 
+const COLOR_MODE_OPTIONS: { value: ColorMode; label: string; hint: string }[] =
+  [
+    { value: "default", label: "緑↑赤↓", hint: "上昇=緑・下落=赤" },
+    { value: "jp", label: "赤↑青↓", hint: "上昇=赤・下落=青（日本式）" },
+    { value: "cvd", label: "青↑橙↓", hint: "色覚多様性に配慮（上昇=青・下落=橙）" },
+  ];
+
 type ConfirmAction = "clear" | "reset" | null;
 
 function EyeIcon({ hidden }: { hidden: boolean }) {
@@ -240,10 +247,12 @@ export function AppShell({ children }: { children: ReactNode }) {
     unsavedChangeSummary,
     privacyMode,
     themeMode,
+    colorMode,
     dataMode,
     setUsdJpyRate,
     togglePrivacyMode,
     setThemeMode,
+    setColorMode,
     exportBackupJson,
     importBackupJson,
     dismissBackupReminder,
@@ -570,6 +579,33 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </div>
 
+            {/* Gain/Loss Color Switcher */}
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-ink-secondary">損益色</span>
+              <div
+                role="group"
+                aria-label="損益の配色"
+                className="inline-flex rounded-md border border-hairline bg-card p-0.5 text-[10px]"
+              >
+                {COLOR_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    id={`desktop-color-${opt.value}`}
+                    title={opt.hint}
+                    onClick={() => setColorMode(opt.value)}
+                    className={`rounded px-1.5 py-0.5 font-semibold transition-colors ${
+                      colorMode === opt.value
+                        ? "bg-brand text-white"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Backup / Cloud Sync Button */}
             <button
               type="button"
@@ -844,6 +880,27 @@ export function AppShell({ children }: { children: ReactNode }) {
                       onClick={() => setThemeMode(opt.value)}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                         themeMode === opt.value
+                          ? "bg-card text-brand shadow-2xs"
+                          : "text-ink-secondary"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-hairline pt-2.5">
+                <span className="font-semibold text-ink-secondary">損益の配色</span>
+                <div className="inline-flex rounded-lg bg-subtle p-0.5">
+                  {COLOR_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      title={opt.hint}
+                      onClick={() => setColorMode(opt.value)}
+                      className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        colorMode === opt.value
                           ? "bg-card text-brand shadow-2xs"
                           : "text-ink-secondary"
                       }`}

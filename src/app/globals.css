@@ -19,6 +19,8 @@
   --gain-bg: #ecfdf5;
   --loss-ink: #be123c;
   --loss-bg: #fff1f2;
+  --candle-up: #10b981;
+  --candle-down: #f43f5e;
   --chart-bg: #ffffff;
   --chart-grid: #e4e7ec;
   --chart-axis: #596375;
@@ -45,6 +47,8 @@
   --gain-bg: #052e2b;
   --loss-ink: #fb7185;
   --loss-bg: #3b0d1b;
+  --candle-up: #10b981;
+  --candle-down: #f43f5e;
   --chart-bg: #111827;
   --chart-grid: #273449;
   --chart-axis: #94a3b8;
@@ -52,6 +56,40 @@
   --chart-cost-bg: #1e1b4b;
   --chart-cost-border: #4338ca;
   --chart-cost-ink: #a5b4fc;
+}
+
+/* Gain/loss color schemes (settings: colorMode) */
+:root[data-color-mode="jp"] {
+  --gain-ink: #be123c;
+  --gain-bg: #fff1f2;
+  --loss-ink: #1d4ed8;
+  --loss-bg: #eff6ff;
+  --candle-up: #e11d48;
+  --candle-down: #2563eb;
+}
+:root[data-color-mode="cvd"] {
+  --gain-ink: #1d4ed8;
+  --gain-bg: #eff6ff;
+  --loss-ink: #c2410c;
+  --loss-bg: #fff7ed;
+  --candle-up: #2563eb;
+  --candle-down: #ea580c;
+}
+.dark[data-color-mode="jp"] {
+  --gain-ink: #fb7185;
+  --gain-bg: #3b0d1b;
+  --loss-ink: #60a5fa;
+  --loss-bg: #172554;
+  --candle-up: #fb7185;
+  --candle-down: #60a5fa;
+}
+.dark[data-color-mode="cvd"] {
+  --gain-ink: #60a5fa;
+  --gain-bg: #172554;
+  --loss-ink: #fb923c;
+  --loss-bg: #431407;
+  --candle-up: #60a5fa;
+  --candle-down: #fb923c;
 }
 
 @theme inline {

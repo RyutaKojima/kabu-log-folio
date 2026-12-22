@@ -34,6 +34,7 @@
 | `ExternalStockLinks` | `src/components/external-stock-links.tsx` | 四季報・優待・銘柄評価など外部サイトへのリンクチップ群 |
 | `YutaiSection` | `src/components/yutai-section.tsx` | 日本株の株主優待・総合利回り表示、編集、削除、自動取得（`key` を付与し、ウォッチリストでは `costYieldLabel` / `referenceNote` で試算基準を明示） |
 | `StockPriceChart` | `src/components/stock-price-chart.tsx` | 価格推移・売買タイミング埋め込みチャート |
+| `DividendSafetySection` | `src/components/dividend-safety-section.tsx` | 配当の安全性（履歴ベース: 連続増配・減配回数・年平均増配率・年別配当推移）。詳細モーダル §7「配当情報」ブロック内に両画面共通で配置 |
 | `StockRecentTradesSection` | `src/components/stock-detail-parts.tsx` | 直近売買記録リスト（日付・売買区分・数量×単価・受渡金額、全件リンク付き） |
 
 ---
@@ -77,3 +78,10 @@
 - [ ] **固有情報のみ差分になっているか？**（保有固有＝取得単価/数量/口座/損益、ウォッチ固有＝目標買値/乖離/ウォッチメモ）
 - [ ] **プライバシーマスク・ダークモード・モバイル表示に対応しているか？**
 - [ ] **`npm test` / `npm run lint` / `npm run build` がすべて通っているか？**
+
+---
+
+## 6. 補足: ウォッチリスト固有のシグナル・スクリーニング
+
+- 52週高値/安値圏・25日線・前日比急変動のアラート（`src/lib/watchlist-alerts.ts`）とスクリーニング条件（`src/lib/watchlist-screening.ts`）は、目標買値という「ウォッチ固有情報」を起点とした機能のため、現状ウォッチリストのみに表示します。保有銘柄にも展開する場合は、同じ `computeWatchlistAlerts` を再利用してください。
+- 損益色は `text-gain` / `text-loss` / `bg-gain-bg` / `bg-loss-bg` のトークンを必ず使用し、`text-emerald-*` / `text-rose-*` を損益表現に直書きしないでください（損益の配色切替が効かなくなります）。

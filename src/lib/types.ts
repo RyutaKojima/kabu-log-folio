@@ -17,6 +17,9 @@ export type DataMode = "sample" | "real" | "empty";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+// Gain/loss color scheme: default = green up / red down, jp = red up / blue down, cvd = color-blind friendly (blue up / orange down)
+export type ColorMode = "default" | "jp" | "cvd";
+
 export interface Holding {
   id: string;
   symbol: string;
@@ -56,6 +59,7 @@ export interface Trade {
   source: string;
   memo?: string;
   tags?: string[];
+  review?: "as_planned" | "partial" | "off_plan"; // Post-trade hypothesis review (mainly for SELL)
 }
 
 export interface SymbolNote {
@@ -121,6 +125,15 @@ export interface AutoDividendInfoItem {
   latestExDate?: string;
   sourceLabel?: string;
   recentEvents?: AutoDividendEvent[];
+  message?: string;
+}
+
+export interface DividendHistoryResponse {
+  symbol: string;
+  market: Market;
+  status: "ok" | "no_dividend" | "unsupported" | "error";
+  currency?: Currency;
+  events: AutoDividendEvent[]; // Ex-dividend events (ascending, up to ~10y)
   message?: string;
 }
 
@@ -372,6 +385,7 @@ export interface PortfolioBackupPayload {
     dataMode: DataMode;
     settings?: {
       themeMode?: ThemeMode;
+      colorMode?: ColorMode;
       privacyMode?: boolean;
       dividendIncludeFunds?: boolean;
     };
