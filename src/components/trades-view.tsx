@@ -17,6 +17,12 @@ import {
   formatQuantity,
   getDividendSymbolKey,
 } from "@/lib/format";
+import {
+  TRADE_REVIEW_LABELS,
+  TRADE_REVIEW_OPTIONS,
+  applyJournalTemplate,
+  type TradeReview,
+} from "@/lib/journal";
 import { usePortfolio } from "@/lib/portfolio-context";
 import {
   applyTradeToHoldings,
@@ -34,6 +40,41 @@ import type {
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
 import { StockPriceChart } from "./stock-price-chart";
+
+function ReviewPicker({
+  value,
+  onChange,
+}: {
+  value: TradeReview | "";
+  onChange: (next: TradeReview | "") => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="売却後の振り返り（当初の仮説どおりだったか）"
+      className="flex flex-wrap items-center gap-1.5"
+    >
+      <span className="text-[11px] font-semibold text-ink-secondary">
+        振り返り（仮説どおり？）
+      </span>
+      {TRADE_REVIEW_OPTIONS.map((opt) => (
+        <button
+          key={opt}
+          type="button"
+          aria-pressed={value === opt}
+          onClick={() => onChange(value === opt ? "" : opt)}
+          className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+            value === opt
+              ? "border-brand bg-brand-soft text-brand"
+              : "border-hairline bg-card text-ink-secondary hover:bg-subtle"
+          }`}
+        >
+          {TRADE_REVIEW_LABELS[opt]}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 type TradeDisplayMode = "flat" | "monthly";
 type PageSizeOption = 30 | 50 | 100 | 0; // 0 means all
@@ -65,6 +106,7 @@ interface TradeFormState {
   settlementManual: boolean;
   realizedPnlJpy: string;
   memo: string;
+  review: TradeReview | "";
   tags: string[];
   customTagInput: string;
   syncHoldingOnCreate: boolean;
@@ -89,6 +131,7 @@ function buildEmptyTradeForm(usdJpyRate: number): TradeFormState {
     settlementManual: false,
     realizedPnlJpy: "",
     memo: "",
+    review: "",
     tags: [],
     customTagInput: "",
     syncHoldingOnCreate: true,
@@ -197,6 +240,7 @@ export function TradesView() {
     null,
   );
   const [memoDraft, setMemoDraft] = useState("");
+  const [reviewDraft, setReviewDraft] = useState<TradeReview | "">("");
   const [tagsDraft, setTagsDraft] = useState<string[]>([]);
   const [inlineCustomTag, setInlineCustomTag] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -568,6 +612,7 @@ export function TradesView() {
           ? String(trade.realizedPnlJpy)
           : "",
       memo: trade.memo ?? "",
+      review: trade.review ?? "",
       tags: trade.tags ? [...trade.tags] : [],
       customTagInput: "",
       syncHoldingOnCreate: false,
@@ -703,6 +748,10 @@ export function TradesView() {
         realizedPnlNum !== undefined ? Math.round(realizedPnlNum) : undefined,
       source: existing?.source ?? "手動登録",
       memo: tradeForm.memo.trim() || undefined,
+      review:
+        tradeForm.side === "SELL" && tradeForm.review
+          ? tradeForm.review
+          : undefined,
       tags: tradeForm.tags.length > 0 ? tradeForm.tags : undefined,
     };
 
@@ -739,6 +788,7 @@ export function TradesView() {
   // Inline Memo & Tag Editor inside Trade Detail Modal
   const openInlineMemoEditor = (trade: Trade) => {
     setMemoDraft(trade.memo ?? "");
+    setReviewDraft(trade.review ?? "");
     setTagsDraft(trade.tags ? [...trade.tags] : []);
     setInlineCustomTag("");
     setEditingMemoTradeId(trade.id);
@@ -761,6 +811,7 @@ export function TradesView() {
     updateTrade({
       ...trade,
       memo: memoDraft.trim() || undefined,
+      review: trade.side === "SELL" && reviewDraft ? reviewDraft : undefined,
       tags: tagsDraft.length > 0 ? tagsDraft : undefined,
     });
     setEditingMemoTradeId(null);
@@ -1738,8 +1789,24 @@ export function TradesView() {
                       追加
                     </button>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMemoDraft((prev) =>
+                          applyJournalTemplate(prev, selectedTrade.side),
+                        )
+                      }
+                      className="rounded-lg border border-hairline bg-card px-2.5 py-1 text-[11px] font-semibold text-brand hover:bg-brand-soft"
+                    >
+                      ＋ {selectedTrade.side === "BUY" ? "買付" : "売却"}ジャーナルのテンプレートを挿入
+                    </button>
+                  </div>
+                  {selectedTrade.side === "SELL" && (
+                    <ReviewPicker value={reviewDraft} onChange={setReviewDraft} />
+                  )}
                   <textarea
-                    rows={3}
+                    rows={5}
                     value={memoDraft}
                     onChange={(e) => setMemoDraft(e.target.value)}
                     placeholder="例: 決算後の押し目で買い増し。利回り4.2%水準。"
@@ -1775,6 +1842,14 @@ export function TradesView() {
                         </span>
                       ))}
                     </div>
+                  )}
+                  {selectedTrade.review && (
+                    <span
+                      data-testid="trade-review-badge"
+                      className="inline-block rounded-full border border-hairline bg-subtle px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary"
+                    >
+                      振り返り: {TRADE_REVIEW_LABELS[selectedTrade.review]}
+                    </span>
                   )}
                   {selectedTrade.memo ? (
                     <p className="whitespace-pre-wrap leading-relaxed text-ink">
@@ -2432,8 +2507,22 @@ export function TradesView() {
                 <label className="block font-medium text-ink-secondary">
                   売買メモ（任意）
                 </label>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTradeForm((prev) => ({
+                        ...prev,
+                        memo: applyJournalTemplate(prev.memo, prev.side),
+                      }))
+                    }
+                    className="rounded-lg border border-hairline bg-card px-2.5 py-1 text-[11px] font-semibold text-brand hover:bg-brand-soft"
+                  >
+                    ＋ ジャーナルのテンプレートを挿入
+                  </button>
+                </div>
                 <textarea
-                  rows={2}
+                  rows={tradeForm.memo.includes("【") ? 5 : 2}
                   value={tradeForm.memo}
                   onChange={(e) =>
                     setTradeForm((prev) => ({ ...prev, memo: e.target.value }))
@@ -2441,6 +2530,16 @@ export function TradesView() {
                   placeholder="例: 増配発表を受けて買い増し"
                   className="mt-1 w-full rounded-lg border border-hairline bg-card px-2.5 py-2 text-xs text-ink focus:border-brand focus:outline-none"
                 />
+                {tradeForm.side === "SELL" && (
+                  <div className="mt-2">
+                    <ReviewPicker
+                      value={tradeForm.review}
+                      onChange={(review) =>
+                        setTradeForm((prev) => ({ ...prev, review }))
+                      }
+                    />
+                  </div>
+                )}
               </div>
 
               {tradeFormError && (

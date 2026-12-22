@@ -59,6 +59,7 @@ import {
   WatchlistPanel,
   computeWatchlistReachedCount,
 } from "./watchlist-panel";
+import { DividendSafetySection } from "./dividend-safety-section";
 import { YutaiSection } from "./yutai-section";
 
 type HoldingsSectionTab = "holdings" | "watchlist";
@@ -2770,6 +2771,11 @@ export function HoldingsView() {
                       </div>
                     </div>
                   </div>
+                  <DividendSafetySection
+                    key={selectedSymKey}
+                    symbol={selectedRow.primaryHolding.symbol}
+                    market={selectedRow.primaryHolding.market}
+                  />
                 </div>
               )}
 

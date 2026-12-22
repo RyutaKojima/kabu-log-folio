@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { formatDateJP, formatJpyMasked, formatPercent } from "@/lib/format";
+import { TRADE_REVIEW_LABELS, summarizeTradeReviews } from "@/lib/journal";
 import type { Trade } from "@/lib/types";
 
 export interface TagPerformanceStat {
@@ -225,6 +226,14 @@ export function TradePerformanceCard({
     [trades, effectiveYear],
   );
 
+  const reviewSummary = useMemo(() => {
+    const scoped =
+      effectiveYear === "ALL"
+        ? trades
+        : trades.filter((t) => t.tradeDate.startsWith(effectiveYear));
+    return summarizeTradeReviews(scoped);
+  }, [trades, effectiveYear]);
+
   const maxTagAbsPnl = useMemo(
     () =>
       Math.max(
@@ -381,7 +390,7 @@ export function TradePerformanceCard({
                     {stats.grossProfitJpy + stats.grossLossAbsJpy > 0 && (
                       <>
                         <div
-                          className="bg-emerald-600"
+                          className="bg-gain"
                           style={{
                             width: `${
                               (stats.grossProfitJpy /
@@ -391,7 +400,7 @@ export function TradePerformanceCard({
                           }}
                         />
                         <div
-                          className="bg-rose-600"
+                          className="bg-loss"
                           style={{
                             width: `${
                               (stats.grossLossAbsJpy /
@@ -555,6 +564,56 @@ export function TradePerformanceCard({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {reviewSummary.sellCount > 0 && (
+        <div
+          className="mt-4 rounded-xl border border-hairline bg-subtle/40 p-3.5"
+          data-testid="trade-review-summary"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-ink-secondary">
+              売却の振り返り（仮説の的中度）
+            </h3>
+            <span className="text-[11px] text-ink-muted">
+              記録済み {reviewSummary.reviewedCount} / 売却{" "}
+              {reviewSummary.sellCount}件
+            </span>
+          </div>
+          {reviewSummary.reviewedCount === 0 ? (
+            <p className="mt-2 text-[11px] text-ink-muted">
+              売却記録の詳細から「仮説どおり／一部想定どおり／想定外」を記録すると、仮説の精度ごとの勝率を確認できます。
+            </p>
+          ) : (
+            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {reviewSummary.stats.map((stat) => (
+                <div
+                  key={stat.review}
+                  className="tabular-nums rounded-lg bg-card p-2.5 text-xs"
+                >
+                  <div className="text-[11px] font-semibold text-ink-secondary">
+                    {TRADE_REVIEW_LABELS[stat.review]}
+                  </div>
+                  <div className="mt-1 font-bold text-ink">{stat.count}件</div>
+                  <div className="mt-0.5 text-[11px] text-ink-muted">
+                    勝率{" "}
+                    {stat.winRate !== null
+                      ? formatPercent(stat.winRate, false)
+                      : "—"}
+                    {" ・ 実現 "}
+                    <span
+                      className={
+                        stat.realizedPnlJpy >= 0 ? "text-gain" : "text-loss"
+                      }
+                    >
+                      {formatJpyMasked(stat.realizedPnlJpy, privacyMode, true)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>

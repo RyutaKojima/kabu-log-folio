@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MARKET_LABELS,
   formatCurrency,
@@ -15,6 +15,7 @@ import {
 import { usePortfolio } from "@/lib/portfolio-context";
 import type {
   AutoDividendInfoItem,
+  PriceHistoryResponse,
   LiveQuotesResponse,
   Market,
   SectorLookupResponse,
@@ -23,6 +24,26 @@ import type {
   YutaiLookupItem,
   YutaiLookupResponse,
 } from "@/lib/types";
+import {
+  computeTechSnapshot,
+  computeWatchlistAlerts,
+  getTechCacheKey,
+  isActionableAlert,
+  isTechSnapshotStale,
+  type WatchlistAlert,
+  type WatchlistTechSnapshot,
+} from "@/lib/watchlist-alerts";
+import {
+  BUILTIN_WATCHLIST_PRESETS,
+  DEFAULT_WATCHLIST_FILTERS,
+  collectSectors,
+  countActiveFilters,
+  filtersEqual,
+  matchesWatchlistFilters,
+  normalizeFilters,
+  type WatchlistFilterPreset,
+  type WatchlistFilters,
+} from "@/lib/watchlist-screening";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
@@ -41,7 +62,14 @@ import {
 } from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
 import { SymbolNoteSection } from "./symbol-note-section";
+import { DividendSafetySection } from "./dividend-safety-section";
 import { YutaiSection } from "./yutai-section";
+
+const ALERT_TONE_CLASS: Record<WatchlistAlert["tone"], string> = {
+  buy: "bg-emerald-50 text-emerald-800",
+  warn: "bg-loss-bg text-loss",
+  info: "bg-subtle text-ink-secondary",
+};
 
 type WatchlistSortField = "target_gap" | "yield" | "day_change" | "added";
 
@@ -78,6 +106,7 @@ export interface EnrichedWatchlistItem {
   priceDropNeededRatio: number | null; // (targetBuyPrice - currentPrice) / currentPrice
   isReached: boolean;
   isNear: boolean; // within +5% above targetBuyPrice
+  alerts: WatchlistAlert[];
   currentYield: number | null;
   targetYield: number | null;
   currentTotalYield: number | null;
@@ -136,6 +165,21 @@ export function WatchlistPanel({
   const [yieldDisplayMode, setYieldDisplayMode] =
     usePersistentState<YieldDisplayMode>(YIELD_DISPLAY_STATE_KEY, "total");
   const [query, setQuery] = useState("");
+  const [storedFilters, setFilters] = usePersistentState<WatchlistFilters>(
+    "watchlist.filters",
+    DEFAULT_WATCHLIST_FILTERS,
+  );
+  const filters = useMemo(() => normalizeFilters(storedFilters), [storedFilters]);
+  const [customPresets, setCustomPresets] = usePersistentState<
+    WatchlistFilterPreset[]
+  >("watchlist.filterPresets", []);
+  const [techCache, setTechCache] = usePersistentState<
+    Record<string, WatchlistTechSnapshot>
+  >("watchlist.techCache", {});
+  const [showFilters, setShowFilters] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [isRefreshingTech, setIsRefreshingTech] = useState(false);
+  const attemptedTechKeys = useRef<Set<string>>(new Set());
 
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<WatchlistFormState>(EMPTY_FORM);
@@ -216,6 +260,10 @@ export function WatchlistPanel({
       const isReached = targetGapRatio !== null && targetGapRatio <= 0;
       const isNear =
         !isReached && targetGapRatio !== null && targetGapRatio <= 0.05;
+      const alerts = computeWatchlistAlerts(
+        item,
+        techCache[getTechCacheKey(item)],
+      );
 
       const {
         currentDividendYield: currentYield,
@@ -240,6 +288,7 @@ export function WatchlistPanel({
         priceDropNeededRatio,
         isReached,
         isNear,
+        alerts,
         currentYield,
         targetYield,
         currentTotalYield,
@@ -247,7 +296,7 @@ export function WatchlistPanel({
         hasBenefitValue,
       };
     });
-  }, [watchlist, shareholderBenefits]);
+  }, [watchlist, shareholderBenefits, techCache]);
 
   const jpWatchlistCount = useMemo(
     () =>
@@ -291,6 +340,24 @@ export function WatchlistPanel({
       if (onlyHighlighted && !e.isReached && !e.isNear) {
         return false;
       }
+      if (
+        !matchesWatchlistFilters(
+          {
+            item: e.item,
+            benefit: e.benefit,
+            yieldValue:
+              yieldDisplayMode === "total"
+                ? e.currentTotalYield
+                : e.currentYield,
+            isReached: e.isReached,
+            isNear: e.isNear,
+            alerts: e.alerts,
+          },
+          filters,
+        )
+      ) {
+        return false;
+      }
       if (q) {
         const hay =
           `${e.item.symbol} ${e.item.name} ${e.item.sector ?? ""} ${e.item.memo ?? ""}`.toLowerCase();
@@ -324,7 +391,104 @@ export function WatchlistPanel({
         }
       }
     });
-  }, [enriched, marketFilter, onlyHighlighted, query, sortField, yieldDisplayMode]);
+  }, [
+    enriched,
+    marketFilter,
+    onlyHighlighted,
+    query,
+    sortField,
+    yieldDisplayMode,
+    filters,
+  ]);
+
+  const sectorOptions = useMemo(() => collectSectors(watchlist), [watchlist]);
+  const activeFilterCount = countActiveFilters(filters);
+  const alertCount = useMemo(
+    () =>
+      enriched.filter((e) =>
+        e.alerts.some(
+          (a) =>
+            isActionableAlert(a) &&
+            a.kind !== "target_reached" &&
+            a.kind !== "target_near",
+        ),
+      ).length,
+    [enriched],
+  );
+  const allPresets = useMemo(
+    () => [...BUILTIN_WATCHLIST_PRESETS, ...customPresets],
+    [customPresets],
+  );
+
+  const updateFilters = (patch: Partial<WatchlistFilters>) =>
+    setFilters({ ...filters, ...patch });
+
+  const saveCurrentAsPreset = () => {
+    const name = presetName.trim();
+    if (!name || activeFilterCount === 0) return;
+    setCustomPresets((prev) => [
+      ...prev.filter((pr) => pr.name !== name),
+      { id: `custom-${Date.now()}`, name, filters },
+    ]);
+    setPresetName("");
+  };
+
+  const refreshTechSnapshots = useCallback(
+    async (targets: WatchlistItem[]) => {
+      const queue = targets.filter(
+        (w) => w.market !== "FUND" && w.symbol.trim().length > 0,
+      );
+      if (queue.length === 0) return;
+      setIsRefreshingTech(true);
+      let cursor = 0;
+      const results: Record<string, WatchlistTechSnapshot> = {};
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const target = queue[cursor];
+          cursor += 1;
+          try {
+            const res = await fetch(
+              `/api/price-history?symbol=${encodeURIComponent(
+                target.symbol,
+              )}&market=${target.market}&range=1y`,
+            );
+            if (!res.ok) continue;
+            const body = (await res.json()) as PriceHistoryResponse;
+            if (!Array.isArray(body.points)) continue;
+            const snap = computeTechSnapshot(body.points);
+            if (snap) results[getTechCacheKey(target)] = snap;
+          } catch {
+            // Ignore individual failures; alerts simply stay unavailable
+          }
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(3, queue.length) }, () => worker()),
+      );
+      if (Object.keys(results).length > 0) {
+        setTechCache((prev) => ({ ...prev, ...results }));
+      }
+      setIsRefreshingTech(false);
+    },
+    [setTechCache],
+  );
+
+  // Auto-refresh stale technical snapshots (12h TTL) once per mounted symbol
+  useEffect(() => {
+    const stale = watchlist
+      .filter((w) => w.market !== "FUND" && w.symbol.trim())
+      .filter((w) => {
+        const key = getTechCacheKey(w);
+        return (
+          !attemptedTechKeys.current.has(key) &&
+          isTechSnapshotStale(techCache[key])
+        );
+      })
+      .slice(0, 30);
+    if (stale.length === 0) return;
+    for (const w of stale) attemptedTechKeys.current.add(getTechCacheKey(w));
+    void refreshTechSnapshots(stale);
+  }, [watchlist, techCache, refreshTechSnapshots]);
 
   const selectedEntry = useMemo(
     () =>
@@ -827,6 +991,232 @@ export function WatchlistPanel({
             </button>
           </div>
         </div>
+        {/* Screening & alerts */}
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
+          <button
+            type="button"
+            id="watchlist-toggle-filters"
+            aria-expanded={showFilters}
+            onClick={() => setShowFilters((prev) => !prev)}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeFilterCount > 0
+                ? "border-brand bg-brand-soft text-brand"
+                : "border-hairline bg-card text-ink-secondary hover:bg-subtle"
+            }`}
+          >
+            スクリーニング{activeFilterCount > 0 ? `（${activeFilterCount}）` : ""}
+            {showFilters ? " ▲" : " ▼"}
+          </button>
+          <button
+            type="button"
+            id="watchlist-filter-alerts"
+            onClick={() =>
+              updateFilters({ alertsOnly: !filters.alertsOnly })
+            }
+            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              filters.alertsOnly
+                ? "border-amber-300 bg-amber-50 text-amber-900"
+                : "border-hairline bg-card text-ink-secondary hover:bg-subtle"
+            }`}
+          >
+            🔔 アラートあり（{alertCount}）
+          </button>
+          <button
+            type="button"
+            id="watchlist-refresh-tech"
+            onClick={() => {
+              attemptedTechKeys.current = new Set();
+              void refreshTechSnapshots(watchlist);
+            }}
+            disabled={isRefreshingTech}
+            title="52週高値・安値と25日移動平均を価格推移から再計算します（12時間キャッシュ）"
+            className="rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-subtle hover:text-ink disabled:opacity-50"
+          >
+            {isRefreshingTech ? "判定更新中..." : "テクニカル判定を更新"}
+          </button>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilters(DEFAULT_WATCHLIST_FILTERS)}
+              className="text-xs font-semibold text-brand hover:underline"
+            >
+              条件をクリア
+            </button>
+          )}
+        </div>
+
+        {showFilters && (
+          <div
+            id="watchlist-filter-panel"
+            className="mt-3 rounded-xl border border-hairline bg-subtle/40 p-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-ink-secondary">プリセット</span>
+              {allPresets.map((preset) => {
+                const active = filtersEqual(preset.filters, filters);
+                return (
+                  <span key={preset.id} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => setFilters(preset.filters)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? "border-brand bg-brand-soft text-brand"
+                          : "border-hairline bg-card text-ink-secondary hover:bg-subtle"
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                    {!preset.builtin && (
+                      <button
+                        type="button"
+                        aria-label={`プリセット「${preset.name}」を削除`}
+                        onClick={() =>
+                          setCustomPresets((prev) =>
+                            prev.filter((p) => p.id !== preset.id),
+                          )
+                        }
+                        className="ml-0.5 px-1 text-[11px] text-ink-muted hover:text-loss"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="flex flex-col gap-1">
+                <span className="font-semibold text-ink-secondary">
+                  最低利回り（{yieldDisplayMode === "total" ? "総合" : "配当"}）
+                </span>
+                <select
+                  value={filters.minYield === null ? "" : String(filters.minYield)}
+                  onChange={(e) =>
+                    updateFilters({
+                      minYield: e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                  className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="">指定なし</option>
+                  {[0.02, 0.03, 0.035, 0.04, 0.05, 0.06].map((v) => (
+                    <option key={v} value={v}>
+                      {(v * 100).toFixed(v * 1000 % 10 === 0 ? 0 : 1)}%以上
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-semibold text-ink-secondary">優待権利月</span>
+                <select
+                  value={filters.rightsMonth === null ? "" : String(filters.rightsMonth)}
+                  onChange={(e) =>
+                    updateFilters({
+                      rightsMonth:
+                        e.target.value === "" ? null : Number(e.target.value),
+                    })
+                  }
+                  className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="">指定なし</option>
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>
+                      {m}月
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-semibold text-ink-secondary">セクター</span>
+                <select
+                  value={filters.sector ?? ""}
+                  onChange={(e) =>
+                    updateFilters({ sector: e.target.value || null })
+                  }
+                  className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="">すべて</option>
+                  {sectorOptions.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-semibold text-ink-secondary">シグナル</span>
+                <select
+                  value={filters.alertKind ?? ""}
+                  onChange={(e) =>
+                    updateFilters({
+                      alertKind:
+                        (e.target.value as WatchlistFilters["alertKind"]) || null,
+                    })
+                  }
+                  className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="">指定なし</option>
+                  <option value="near_52w_low">52週安値圏</option>
+                  <option value="near_52w_high">52週高値圏</option>
+                  <option value="ma25_break_down">25日線割れ</option>
+                  <option value="ma25_break_up">25日線上抜け</option>
+                  <option value="below_ma25">25日線の下</option>
+                  <option value="above_ma25">25日線の上</option>
+                  <option value="day_drop">急落</option>
+                  <option value="day_surge">急騰</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+              <label className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+                <input
+                  type="checkbox"
+                  checked={filters.yutaiOnly}
+                  onChange={(e) => updateFilters({ yutaiOnly: e.target.checked })}
+                />
+                株主優待あり
+              </label>
+              <label className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+                <input
+                  type="checkbox"
+                  checked={filters.targetSignalOnly}
+                  onChange={(e) =>
+                    updateFilters({ targetSignalOnly: e.target.checked })
+                  }
+                />
+                目標買値に到達・接近
+              </label>
+              <div className="ml-auto flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="プリセット名"
+                  maxLength={20}
+                  className="w-32 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={saveCurrentAsPreset}
+                  disabled={!presetName.trim() || activeFilterCount === 0}
+                  className="rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle disabled:opacity-50"
+                >
+                  現在の条件を保存
+                </button>
+              </div>
+            </div>
+            <p className="mt-2 text-[10px] text-ink-muted">
+              ※ PER・PBRは取得元の都合で未対応です。52週・移動平均は直近1年の日足から算出します（投資信託は対象外）。
+            </p>
+          </div>
+        )}
+
         {yutaiStatusMsg && (
           <div
             role="status"
@@ -925,6 +1315,22 @@ export function WatchlistPanel({
                             あと +{((entry.targetGapRatio ?? 0) * 100).toFixed(1)}%
                           </span>
                         )}
+                        {entry.alerts
+                          .filter(
+                            (a) =>
+                              isActionableAlert(a) &&
+                              a.kind !== "target_reached" &&
+                              a.kind !== "target_near",
+                          )
+                          .map((a) => (
+                            <span
+                              key={a.kind}
+                              data-alert-kind={a.kind}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${ALERT_TONE_CLASS[a.tone]}`}
+                            >
+                              🔔 {a.label}
+                            </span>
+                          ))}
                       </StockIdentityBadges>
                       <button
                         type="button"
@@ -1277,6 +1683,31 @@ export function WatchlistPanel({
                 </div>
               </div>
 
+              {selectedEntry && selectedEntry.alerts.length > 0 && (
+                <div
+                  className="mt-3 flex flex-wrap items-center gap-1.5"
+                  data-testid="watchlist-detail-alerts"
+                >
+                  <span className="text-[11px] font-semibold text-ink-muted">
+                    シグナル
+                  </span>
+                  {selectedEntry.alerts.map((a) => (
+                    <span
+                      key={a.kind}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${ALERT_TONE_CLASS[a.tone]}`}
+                    >
+                      {a.label}
+                    </span>
+                  ))}
+                  {techCache[getTechCacheKey(item)] && (
+                    <span className="tabular-nums text-[10px] text-ink-muted">
+                      52週 {formatCurrency(techCache[getTechCacheKey(item)].low52w, item.currency)}
+                      〜{formatCurrency(techCache[getTechCacheKey(item)].high52w, item.currency)}
+                    </span>
+                  )}
+                </div>
+              )}
+
               {/* 3. External Stock Links */}
               <ExternalStockLinks
                 market={item.market}
@@ -1401,6 +1832,11 @@ export function WatchlistPanel({
                     </div>
                   </div>
                 </div>
+                <DividendSafetySection
+                  key={selectedEntry?.symbolKey}
+                  symbol={item.symbol}
+                  market={item.market}
+                />
               </div>
 
               {/* 8. Shareholder Benefit Section (JP only) */}

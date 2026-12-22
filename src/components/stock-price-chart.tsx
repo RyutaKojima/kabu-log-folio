@@ -871,7 +871,7 @@ export function StockPriceChart({
                   width={computed.candleWidth}
                   height={barH}
                   rx={0.8}
-                  fill={isUp ? "#047857" : "#be123c"}
+                  fill={isUp ? "var(--gain-ink)" : "var(--loss-ink)"}
                   fillOpacity={0.32}
                 />
               );
@@ -909,7 +909,7 @@ export function StockPriceChart({
               const yHigh = p.yHigh ?? Math.min(yOpen, p.y);
               const yLow = p.yLow ?? Math.max(yOpen, p.y);
               const isUp = p.close >= open;
-              const color = isUp ? "#10b981" : "#f43f5e";
+              const color = isUp ? "var(--candle-up)" : "var(--candle-down)";
               const bodyTop = Math.min(yOpen, p.y);
               const bodyHeight = Math.max(1.4, Math.abs(p.y - yOpen));
               return (
