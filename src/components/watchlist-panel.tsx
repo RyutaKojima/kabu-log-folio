@@ -62,6 +62,7 @@ import {
 } from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
 import { SymbolNoteSection } from "./symbol-note-section";
+import { BuySimulatorSection } from "./buy-simulator-section";
 import { DividendSafetySection } from "./dividend-safety-section";
 import { YutaiSection } from "./yutai-section";
 
@@ -134,12 +135,22 @@ interface WatchlistPanelProps {
   onConvertToHolding: (item: WatchlistItem) => void;
   onRefreshAllQuotes: () => void;
   isUpdatingQuotes: boolean;
+  compareMode?: boolean;
+  compareKeys?: string[];
+  onToggleCompareMode?: () => void;
+  onToggleCompareKey?: (symbolKey: string) => void;
+  onOpenCompare?: () => void;
 }
 
 export function WatchlistPanel({
   onConvertToHolding,
   onRefreshAllQuotes,
   isUpdatingQuotes,
+  compareMode = false,
+  compareKeys = [],
+  onToggleCompareMode,
+  onToggleCompareKey,
+  onOpenCompare,
 }: WatchlistPanelProps) {
   const {
     watchlist,
@@ -951,6 +962,37 @@ export function WatchlistPanel({
               onChange={setYieldDisplayMode}
               idPrefix="watchlist"
             />
+
+            {onToggleCompareMode && (
+              <button
+                type="button"
+                id="watchlist-toggle-compare"
+                aria-pressed={compareMode}
+                onClick={onToggleCompareMode}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  compareMode
+                    ? "border-brand bg-brand-soft text-brand"
+                    : "border-hairline bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
+                }`}
+              >
+                <span>{compareMode ? "比較選択中" : "銘柄比較"}</span>
+                {compareKeys.length > 0 && (
+                  <span className="tabular-nums rounded-full bg-brand px-1.5 py-0.25 text-[10px] font-bold text-white">
+                    {compareKeys.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {compareMode && onOpenCompare && (
+              <button
+                type="button"
+                id="watchlist-open-compare-toolbar"
+                onClick={onOpenCompare}
+                className="rounded-lg bg-brand px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+              >
+                比較画面を開く
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1266,16 +1308,23 @@ export function WatchlistPanel({
         <div className="grid gap-3 md:grid-cols-2">
           {filtered.map((entry) => {
             const { item } = entry;
+            const isCompared = compareKeys.includes(entry.symbolKey);
             return (
               <article
                 key={item.id}
-                onClick={() => setSelectedWatchlistId(item.id)}
-                className={`cursor-pointer flex flex-col justify-between rounded-xl border bg-card p-4 shadow-2xs transition-colors hover:bg-brand-soft/20 ${
-                  entry.isReached
-                    ? "border-emerald-300 ring-1 ring-emerald-300/50"
-                    : entry.isNear
-                      ? "border-amber-200"
-                      : "border-hairline"
+                onClick={() =>
+                  compareMode && onToggleCompareKey
+                    ? onToggleCompareKey(entry.symbolKey)
+                    : setSelectedWatchlistId(item.id)
+                }
+                className={`cursor-pointer flex flex-col justify-between rounded-xl border p-4 shadow-2xs transition-colors hover:bg-brand-soft/20 ${
+                  isCompared
+                    ? "border-brand bg-brand-soft/40 ring-1 ring-brand/40"
+                    : entry.isReached
+                      ? "border-emerald-300 bg-card ring-1 ring-emerald-300/50"
+                      : entry.isNear
+                        ? "border-amber-200 bg-card"
+                        : "border-hairline bg-card"
                 }`}
               >
                 <div>
@@ -1287,6 +1336,17 @@ export function WatchlistPanel({
                         sector={item.sector}
                         size="card"
                       >
+                        {compareMode && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              isCompared
+                                ? "bg-brand text-white"
+                                : "border border-border-strong bg-card text-ink-muted"
+                            }`}
+                          >
+                            {isCompared ? "選択中" : "比較選択"}
+                          </span>
+                        )}
                         {entry.benefit &&
                           (entry.benefit.annualValueJpy > 0 ||
                             entry.benefit.rightsMonths.length > 0) && (
@@ -1336,7 +1396,11 @@ export function WatchlistPanel({
                         type="button"
                         onClick={(event) => {
                           event.stopPropagation();
-                          setSelectedWatchlistId(item.id);
+                          if (compareMode && onToggleCompareKey) {
+                            onToggleCompareKey(entry.symbolKey);
+                          } else {
+                            setSelectedWatchlistId(item.id);
+                          }
                         }}
                         className="mt-1 block max-w-full line-clamp-2 text-left text-sm font-bold text-ink hover:text-brand"
                       >
@@ -1757,6 +1821,9 @@ export function WatchlistPanel({
                   market={item.market}
                   currency={item.currency}
                   currentPrice={item.currentPrice ?? 0}
+                  targetBuyPrice={item.targetBuyPrice}
+                  targetPrice={note?.targetPrice}
+                  stopPrice={note?.stopPrice}
                   updatedAt={item.priceUpdatedAt ?? item.updatedAt}
                   trades={relatedTrades}
                   dataMode={dataMode}
@@ -1893,6 +1960,21 @@ export function WatchlistPanel({
                   />
                 );
               })()}
+
+              {/* 8.5 Purchase Simulator */}
+              <BuySimulatorSection
+                key={`sim-${item.id}`}
+                mode="new"
+                symbolKey={symbolKey}
+                market={item.market}
+                currency={item.currency}
+                sector={item.sector}
+                currentPrice={item.currentPrice ?? 0}
+                targetBuyPrice={item.targetBuyPrice}
+                annualDividendPerShare={annualDividendPerShare ?? 0}
+                benefit={benefit}
+                privacyMode={privacyMode}
+              />
 
               {/* 9. Metadata List */}
               <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">

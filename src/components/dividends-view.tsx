@@ -36,12 +36,19 @@ import type {
   Holding,
   Market,
 } from "@/lib/types";
+import {
+  buildRightsMonthCalendar,
+  detectThinMonths,
+  findWatchlistCandidatesForMonth,
+} from "@/lib/dividend-analytics";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
+import { DividendCompositionSection } from "./dividend-composition-section";
 import { DividendGoalSimulator } from "./dividend-goal-simulator";
 
 type ActiveTab = "forecast" | "history";
 type ChartMode = "forecast" | "actual";
 type TaxDisplayMode = "net" | "gross";
+type CalendarBasis = "payment" | "rights";
 
 interface AutoFetchSummary {
   tone: "success" | "info" | "error";
@@ -136,6 +143,7 @@ export function DividendsView() {
     dividends,
     dividendForecasts,
     shareholderBenefits,
+    watchlist,
     usdJpyRate,
     privacyMode,
     dataMode,
@@ -155,6 +163,10 @@ export function DividendsView() {
   const [chartMode, setChartMode] = usePersistentState<ChartMode>(
     "dividends.chartMode",
     "forecast",
+  );
+  const [calendarBasis, setCalendarBasis] = usePersistentState<CalendarBasis>(
+    "dividends.calendarBasis",
+    "payment",
   );
   const [taxMode, setTaxMode] = usePersistentState<TaxDisplayMode>(
     "dividends.taxMode",
@@ -451,6 +463,62 @@ export function DividendsView() {
     const totalAmount = buckets.reduce((sum, b) => sum + b.amountJpy, 0);
     return { buckets, maxAmount, totalAmount };
   }, [chartMode, forecastRows, taxMode, scopedDividends, effectiveYear]);
+
+  const isRightsMode = chartMode === "forecast" && calendarBasis === "rights";
+
+  const rightsCalendar = useMemo(
+    () =>
+      buildRightsMonthCalendar({
+        rows: forecastRows,
+        shareholderBenefits,
+        taxMode,
+      }),
+    [forecastRows, shareholderBenefits, taxMode],
+  );
+
+  const activeCalendarMax = isRightsMode
+    ? rightsCalendar.maxAmount
+    : monthlyData.maxAmount;
+  const activeCalendarTotal = isRightsMode
+    ? rightsCalendar.totalAmount
+    : monthlyData.totalAmount;
+
+  const thinMonthsInfo = useMemo(
+    () =>
+      chartMode === "forecast"
+        ? detectThinMonths(
+            isRightsMode ? rightsCalendar.buckets : monthlyData.buckets,
+          )
+        : null,
+    [chartMode, isRightsMode, rightsCalendar.buckets, monthlyData.buckets],
+  );
+
+  const heldSymbolKeys = useMemo(
+    () => new Set(holdings.map((h) => getDividendSymbolKey(h))),
+    [holdings],
+  );
+
+  const selectedMonthCandidates = useMemo(() => {
+    if (selectedMonth === null || chartMode !== "forecast") return [];
+    return findWatchlistCandidatesForMonth({
+      month: selectedMonth,
+      basis: calendarBasis,
+      watchlist,
+      dividendForecasts,
+      shareholderBenefits,
+      usdJpyRate,
+      heldSymbolKeys,
+    });
+  }, [
+    selectedMonth,
+    chartMode,
+    calendarBasis,
+    watchlist,
+    dividendForecasts,
+    shareholderBenefits,
+    usdJpyRate,
+    heldSymbolKeys,
+  ]);
 
   // Filtered forecast rows
   const filteredForecastRows = useMemo(() => {
@@ -1002,6 +1070,8 @@ export function DividendsView() {
 
   const selectedMonthBucket =
     selectedMonth !== null ? monthlyData.buckets[selectedMonth - 1] : null;
+  const selectedRightsMonthBucket =
+    selectedMonth !== null ? rightsCalendar.buckets[selectedMonth - 1] : null;
 
   return (
     <div className="space-y-6">
@@ -1298,30 +1368,63 @@ export function DividendsView() {
             </div>
 
             {chartMode === "forecast" ? (
-              <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setTaxMode("net")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                    taxMode === "net"
-                      ? "bg-card text-ink shadow-2xs"
-                      : "text-ink-secondary hover:text-ink"
-                  }`}
+              <>
+                <div
+                  role="group"
+                  aria-label="月別集計基準"
+                  className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs"
                 >
-                  税引後
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTaxMode("gross")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                    taxMode === "gross"
-                      ? "bg-card text-ink shadow-2xs"
-                      : "text-ink-secondary hover:text-ink"
-                  }`}
-                >
-                  税引前
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    id="calendar-basis-payment"
+                    onClick={() => setCalendarBasis("payment")}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      calendarBasis === "payment"
+                        ? "bg-card text-brand shadow-2xs"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    支払月
+                  </button>
+                  <button
+                    type="button"
+                    id="calendar-basis-rights"
+                    onClick={() => setCalendarBasis("rights")}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                      calendarBasis === "rights"
+                        ? "bg-card text-brand shadow-2xs"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    権利月（配当＋優待）
+                  </button>
+                </div>
+
+                <div className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTaxMode("net")}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      taxMode === "net"
+                        ? "bg-card text-ink shadow-2xs"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    税引後
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTaxMode("gross")}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      taxMode === "gross"
+                        ? "bg-card text-ink shadow-2xs"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    税引前
+                  </button>
+                </div>
+              </>
             ) : (
               <select
                 aria-label="対象年"
@@ -1343,130 +1446,317 @@ export function DividendsView() {
         {/* 12-Month Bars */}
         <div className="mt-5">
           <div className="grid grid-cols-12 items-end gap-1 sm:gap-2.5">
-            {monthlyData.buckets.map((bucket) => {
-              const heightPct =
-                monthlyData.maxAmount > 0
-                  ? Math.max(
-                      bucket.amountJpy > 0 ? 8 : 0,
-                      Math.round(
-                        (bucket.amountJpy / monthlyData.maxAmount) * 100,
-                      ),
-                    )
-                  : 0;
-              const isSelected = selectedMonth === bucket.month;
-              return (
-                <button
-                  key={bucket.month}
-                  type="button"
-                  onClick={() =>
-                    setSelectedMonth((prev) =>
-                      prev === bucket.month ? null : bucket.month,
-                    )
-                  }
-                  className={`group flex min-w-0 flex-col items-center rounded-lg px-0.5 py-1.5 transition-colors ${
-                    isSelected
-                      ? "bg-brand-soft ring-1 ring-brand/30"
-                      : "hover:bg-subtle/80"
-                  }`}
-                  title={`${bucket.month}月: ${formatJpyMasked(bucket.amountJpy, privacyMode)}`}
-                >
-                  <span className="tabular-nums mb-1.5 hidden h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium text-ink-secondary sm:flex">
-                    {bucket.amountJpy > 0
-                      ? privacyMode
-                        ? "•••"
-                        : bucket.amountJpy >= 10000
-                          ? `${(bucket.amountJpy / 10000).toFixed(1)}万`
-                          : `${Math.round(bucket.amountJpy).toLocaleString()}`
-                      : "—"}
-                  </span>
-                  <div className="flex h-28 w-full items-end justify-center sm:h-36">
-                    <div
-                      className={`w-full max-w-[30px] rounded-t-md transition-all ${
-                        bucket.amountJpy === 0
-                          ? "h-0.5 bg-hairline"
-                          : isSelected
-                            ? "bg-brand"
-                            : chartMode === "forecast"
-                              ? "bg-brand/80 group-hover:bg-brand"
-                              : "bg-gain/80 group-hover:bg-gain"
-                      }`}
-                      style={
-                        bucket.amountJpy > 0
-                          ? { height: `${heightPct}%` }
-                          : undefined
-                      }
-                    />
-                  </div>
-                  <span
-                    className={`tabular-nums mt-1.5 flex h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium tracking-tight sm:text-[11px] sm:tracking-normal ${
-                      isSelected ? "font-bold text-brand" : "text-ink-muted"
+            {(isRightsMode ? rightsCalendar.buckets : monthlyData.buckets).map(
+              (bucket) => {
+                const yutaiCount =
+                  "yutaiCount" in bucket ? bucket.yutaiCount : 0;
+                const heightPct =
+                  activeCalendarMax > 0
+                    ? Math.max(
+                        bucket.amountJpy > 0 ? 8 : 0,
+                        Math.round(
+                          (bucket.amountJpy / activeCalendarMax) * 100,
+                        ),
+                      )
+                    : 0;
+                const isSelected = selectedMonth === bucket.month;
+                const isThin = Boolean(
+                  thinMonthsInfo?.thinMonths.includes(bucket.month),
+                );
+                return (
+                  <button
+                    key={bucket.month}
+                    type="button"
+                    onClick={() =>
+                      setSelectedMonth((prev) =>
+                        prev === bucket.month ? null : bucket.month,
+                      )
+                    }
+                    className={`group flex min-w-0 flex-col items-center rounded-lg px-0.5 py-1.5 transition-colors ${
+                      isSelected
+                        ? "bg-brand-soft ring-1 ring-brand/30"
+                        : "hover:bg-subtle/80"
                     }`}
+                    title={`${bucket.month}月: ${formatJpyMasked(bucket.amountJpy, privacyMode)}${yutaiCount > 0 ? `（優待権利 ${yutaiCount}件）` : ""}`}
                   >
-                    {bucket.month}月
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="tabular-nums mb-1.5 hidden h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium text-ink-secondary sm:flex">
+                      {bucket.amountJpy > 0
+                        ? privacyMode
+                          ? "•••"
+                          : bucket.amountJpy >= 10000
+                            ? `${(bucket.amountJpy / 10000).toFixed(1)}万`
+                            : `${Math.round(bucket.amountJpy).toLocaleString()}`
+                        : "—"}
+                    </span>
+                    <div className="flex h-28 w-full items-end justify-center sm:h-36">
+                      <div
+                        className={`w-full max-w-[30px] rounded-t-md transition-all ${
+                          bucket.amountJpy === 0
+                            ? "h-0.5 bg-hairline"
+                            : isSelected
+                              ? "bg-brand"
+                              : isRightsMode
+                                ? "bg-amber-500/80 group-hover:bg-amber-500"
+                                : chartMode === "forecast"
+                                  ? "bg-brand/80 group-hover:bg-brand"
+                                  : "bg-gain/80 group-hover:bg-gain"
+                        }`}
+                        style={
+                          bucket.amountJpy > 0
+                            ? { height: `${heightPct}%` }
+                            : undefined
+                        }
+                      />
+                    </div>
+                    <span
+                      className={`tabular-nums mt-1.5 flex h-4 items-center justify-center whitespace-nowrap text-[10px] leading-none font-medium tracking-tight sm:text-[11px] sm:tracking-normal ${
+                        isSelected
+                          ? "font-bold text-brand"
+                          : isThin
+                            ? "font-semibold text-amber-800"
+                            : "text-ink-muted"
+                      }`}
+                    >
+                      {bucket.month}月
+                    </span>
+                    {isRightsMode && yutaiCount > 0 && (
+                      <span className="mt-0.5 hidden rounded bg-amber-50 px-1 py-0.25 text-[9px] font-bold text-amber-800 sm:inline">
+                        優待{yutaiCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              },
+            )}
           </div>
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-xs text-ink-secondary">
             <span>
-              {chartMode === "forecast"
-                ? `年間予想合計（${taxMode === "net" ? "税引後概算" : "税引前"}）`
-                : `対象期間合計（${effectiveYear === "ALL" ? "全期間" : `${effectiveYear}年`}・税引後）`}
+              {isRightsMode
+                ? `権利ベース年間合計（${taxMode === "net" ? "税引後配当" : "税引前配当"}＋株主優待換算）`
+                : chartMode === "forecast"
+                  ? `年間予想合計（${taxMode === "net" ? "税引後概算" : "税引前"}）`
+                  : `対象期間合計（${effectiveYear === "ALL" ? "全期間" : `${effectiveYear}年`}・税引後）`}
             </span>
             <span className="tabular-nums font-bold text-ink">
-              {formatJpyMasked(monthlyData.totalAmount, privacyMode)}
+              {formatJpyMasked(activeCalendarTotal, privacyMode)}
             </span>
           </div>
 
-          {/* Selected Month Breakdown */}
-          {selectedMonthBucket && (
-            <div className="mt-3 rounded-xl border border-hairline bg-subtle/60 p-3.5">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold text-ink">
-                  {selectedMonthBucket.month}月の内訳（
-                  {formatJpyMasked(selectedMonthBucket.amountJpy, privacyMode)}）
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth(null)}
-                  className="text-xs font-medium text-ink-muted hover:text-ink"
-                >
-                  閉じる
-                </button>
-              </div>
-              {selectedMonthBucket.items.length === 0 ? (
-                <p className="mt-2 text-xs text-ink-muted">
-                  この月の配当予定・受取記録はありません。
-                </p>
-              ) : (
-                <ul className="mt-2.5 divide-y divide-hairline">
-                  {selectedMonthBucket.items.map((item) => (
-                    <li
-                      key={item.key}
-                      className="flex items-center justify-between gap-2 py-1.5 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="font-mono font-bold text-brand">
-                          {item.symbol}
-                        </span>
-                        <span className="truncate text-ink">{item.name}</span>
-                        <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
-                          {ACCOUNT_LABELS[item.accountType]}
-                        </span>
-                      </div>
-                      <span className="tabular-nums shrink-0 font-semibold text-ink">
-                        {formatJpyMasked(item.amountJpy, privacyMode)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+          {isRightsMode && (
+            <p className="mt-1.5 text-[10px] text-ink-muted">
+              ※ 日本株の配当権利月は支払月の3ヶ月前で逆算推定しています（米国株・投資信託は支払月ベース、優待換算額は登録済み権利月で均等配分）。
+            </p>
+          )}
+
+          {/* Thin Months Chips */}
+          {thinMonthsInfo && thinMonthsInfo.thinMonths.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-[11px]">
+              <span className="font-semibold text-amber-900">
+                手薄月（月平均50%未満）:
+              </span>
+              {thinMonthsInfo.thinMonths.map((m) => {
+                const isZero = thinMonthsInfo.zeroMonths.includes(m);
+                const active = selectedMonth === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSelectedMonth(m)}
+                    className={`rounded-full border px-2 py-0.5 font-semibold transition-colors ${
+                      active
+                        ? "border-brand bg-brand text-white"
+                        : "border-amber-300 bg-card text-amber-900 hover:bg-amber-100"
+                    }`}
+                  >
+                    {m}月{isZero ? " (0円)" : ""}
+                  </button>
+                );
+              })}
+              <span className="text-[10px] text-amber-800">
+                ※ クリックするとウォッチリストから補強候補を確認できます
+              </span>
             </div>
           )}
+
+          {/* Selected Month Breakdown */}
+          {selectedMonth !== null &&
+            (isRightsMode ? selectedRightsMonthBucket : selectedMonthBucket) && (
+              <div className="mt-3 rounded-xl border border-hairline bg-subtle/60 p-3.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-ink">
+                    {selectedMonth}月の{isRightsMode ? "権利確定" : ""}内訳（
+                    {formatJpyMasked(
+                      isRightsMode
+                        ? (selectedRightsMonthBucket?.amountJpy ?? 0)
+                        : (selectedMonthBucket?.amountJpy ?? 0),
+                      privacyMode,
+                    )}
+                    ）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonth(null)}
+                    className="text-xs font-medium text-ink-muted hover:text-ink"
+                  >
+                    閉じる
+                  </button>
+                </div>
+
+                {isRightsMode ? (
+                  (selectedRightsMonthBucket?.items.length ?? 0) === 0 ? (
+                    <p className="mt-2 text-xs text-ink-muted">
+                      この月に権利確定する配当・株主優待予定はありません。
+                    </p>
+                  ) : (
+                    <ul className="mt-2.5 divide-y divide-hairline">
+                      {selectedRightsMonthBucket?.items.map((item) => (
+                        <li
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                item.kind === "yutai"
+                                  ? "border border-amber-200 bg-amber-50 text-amber-800"
+                                  : "bg-brand-soft text-brand"
+                              }`}
+                            >
+                              {item.kind === "yutai" ? "優待" : "配当"}
+                            </span>
+                            <span className="font-mono font-bold text-brand">
+                              {item.symbol}
+                            </span>
+                            <span className="truncate text-ink">{item.name}</span>
+                            {item.accountType && (
+                              <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                {ACCOUNT_LABELS[item.accountType]}
+                              </span>
+                            )}
+                          </div>
+                          <span className="tabular-nums shrink-0 font-semibold text-ink">
+                            {item.amountJpy > 0
+                              ? formatJpyMasked(item.amountJpy, privacyMode)
+                              : item.detail || "優待権利"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )
+                ) : (selectedMonthBucket?.items.length ?? 0) === 0 ? (
+                  <p className="mt-2 text-xs text-ink-muted">
+                    この月の配当予定・受取記録はありません。
+                  </p>
+                ) : (
+                  <ul className="mt-2.5 divide-y divide-hairline">
+                    {selectedMonthBucket?.items.map((item) => (
+                      <li
+                        key={item.key}
+                        className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="font-mono font-bold text-brand">
+                            {item.symbol}
+                          </span>
+                          <span className="truncate text-ink">{item.name}</span>
+                          <span className="shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
+                            {ACCOUNT_LABELS[item.accountType]}
+                          </span>
+                        </div>
+                        <span className="tabular-nums shrink-0 font-semibold text-ink">
+                          {formatJpyMasked(item.amountJpy, privacyMode)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {/* Watchlist Supplement Candidates for Selected Month */}
+                {chartMode === "forecast" && (
+                  <div className="mt-3 border-t border-hairline pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-[11px] font-bold text-ink-secondary">
+                        この月の補強候補（ウォッチリスト）
+                      </h3>
+                      <Link
+                        href="/?tab=watchlist"
+                        className="text-[11px] font-semibold text-brand hover:underline"
+                      >
+                        ウォッチリストで見る →
+                      </Link>
+                    </div>
+                    {selectedMonthCandidates.length === 0 ? (
+                      <p className="mt-1.5 text-[11px] text-ink-muted">
+                        ウォッチリストに{selectedMonth}月
+                        {isRightsMode ? "権利" : "支払"}の候補銘柄はありません。
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-1.5">
+                        {selectedMonthCandidates.map((cand) => (
+                          <li
+                            key={cand.symbolKey}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {cand.market !== "FUND" && cand.symbol && (
+                                <span className="font-mono font-bold text-brand">
+                                  {cand.symbol}
+                                </span>
+                              )}
+                              <span className="truncate font-medium text-ink">
+                                {cand.name}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  cand.matchReason === "yutai"
+                                    ? "bg-amber-50 text-amber-800"
+                                    : cand.matchReason === "both"
+                                      ? "bg-emerald-50 text-emerald-800"
+                                      : "bg-brand-soft text-brand"
+                                }`}
+                              >
+                                {cand.matchReason === "both"
+                                  ? "配当＋優待"
+                                  : cand.matchReason === "yutai"
+                                    ? "優待"
+                                    : "配当"}
+                              </span>
+                              {cand.alreadyHeld && (
+                                <span className="shrink-0 rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                                  保有済
+                                </span>
+                              )}
+                            </div>
+                            <div className="tabular-nums shrink-0 text-[11px]">
+                              {cand.totalYieldNet !== null ? (
+                                <span className="font-bold text-gain">
+                                  総合 {formatPercent(cand.totalYieldNet, false)}
+                                </span>
+                              ) : cand.dividendYieldNet !== null ? (
+                                <span className="font-bold text-gain">
+                                  配当 {formatPercent(cand.dividendYieldNet, false)}
+                                </span>
+                              ) : (
+                                <span className="text-ink-muted">利回り未設定</span>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
       </section>
+
+      {/* Dividend Composition & Concentration Risk Diagnosis */}
+      <DividendCompositionSection
+        rows={forecastRows}
+        privacyMode={privacyMode}
+      />
 
       {/* Main Content Tabs & Filters */}
       <section className="space-y-4">
