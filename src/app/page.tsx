@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { HoldingsView } from "@/components/holdings-view";
 
 export const metadata: Metadata = {
@@ -6,5 +7,9 @@ export const metadata: Metadata = {
 };
 
 export default function HomePage() {
-  return <HoldingsView />;
+  return (
+    <Suspense fallback={null}>
+      <HoldingsView />
+    </Suspense>
+  );
 }

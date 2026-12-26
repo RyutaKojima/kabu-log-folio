@@ -58,6 +58,7 @@ export function ChartsView() {
     dividends,
     dividendForecasts,
     symbolNotes,
+    watchlist,
     usdJpyRate,
     privacyMode,
     dataMode,
@@ -643,6 +644,13 @@ export function ChartsView() {
                     currency={selectedOption.currency}
                     currentPrice={selectedOption.currentPrice}
                     avgCost={selectedOption.avgCost}
+                    targetPrice={symbolNotes[selectedOption.key]?.targetPrice}
+                    stopPrice={symbolNotes[selectedOption.key]?.stopPrice}
+                    targetBuyPrice={
+                      watchlist.find(
+                        (w) => getDividendSymbolKey(w) === selectedOption.key,
+                      )?.targetBuyPrice
+                    }
                     updatedAt={selectedOption.updatedAt}
                     trades={selectedOption.trades}
                     dataMode={dataMode}

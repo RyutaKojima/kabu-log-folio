@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import {
   ACCOUNT_LABELS,
@@ -59,8 +60,14 @@ import {
   WatchlistPanel,
   computeWatchlistReachedCount,
 } from "./watchlist-panel";
+import { BuySimulatorSection } from "./buy-simulator-section";
 import { DividendSafetySection } from "./dividend-safety-section";
+import { StockCompareModal } from "./stock-compare-modal";
 import { YutaiSection } from "./yutai-section";
+import {
+  MAX_COMPARE_ITEMS,
+  buildCompareCandidates,
+} from "@/lib/stock-compare";
 
 type HoldingsSectionTab = "holdings" | "watchlist";
 
@@ -153,10 +160,61 @@ export function HoldingsView() {
     deleteShareholderBenefit,
   } = usePortfolio();
 
-  const [sectionTab, setSectionTab] = usePersistentState<HoldingsSectionTab>(
-    "holdings.sectionTab",
-    "holdings",
+  const searchParams = useSearchParams();
+  const urlTabParam = searchParams.get("tab");
+  const [persistedSectionTab, setPersistedSectionTab] =
+    usePersistentState<HoldingsSectionTab>("holdings.sectionTab", "holdings");
+  const [dismissedUrlTab, setDismissedUrlTab] = useState<string | null>(null);
+  const sectionTab: HoldingsSectionTab =
+    urlTabParam === "watchlist" && dismissedUrlTab !== urlTabParam
+      ? "watchlist"
+      : urlTabParam === "holdings" && dismissedUrlTab !== urlTabParam
+        ? "holdings"
+        : persistedSectionTab;
+  const setSectionTab = useCallback(
+    (next: HoldingsSectionTab) => {
+      setDismissedUrlTab(urlTabParam);
+      setPersistedSectionTab(next);
+    },
+    [urlTabParam, setPersistedSectionTab],
   );
+
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareKeys, setCompareKeys] = useState<string[]>([]);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+
+  const toggleCompareKey = useCallback((symbolKey: string) => {
+    setCompareKeys((prev) => {
+      if (prev.includes(symbolKey)) {
+        return prev.filter((k) => k !== symbolKey);
+      }
+      if (prev.length >= MAX_COMPARE_ITEMS) {
+        return prev;
+      }
+      return [...prev, symbolKey];
+    });
+  }, []);
+
+  const compareCandidates = useMemo(
+    () =>
+      buildCompareCandidates({
+        holdings,
+        watchlist,
+        dividendForecasts,
+        shareholderBenefits,
+        symbolNotes,
+        usdJpyRate,
+      }),
+    [
+      holdings,
+      watchlist,
+      dividendForecasts,
+      shareholderBenefits,
+      symbolNotes,
+      usdJpyRate,
+    ],
+  );
+
   const [groupMode, setGroupMode] = usePersistentState<GroupMode>(
     "holdings.groupMode",
     "account",
@@ -1534,6 +1592,11 @@ export function HoldingsView() {
           onConvertToHolding={handleConvertWatchlistToHolding}
           onRefreshAllQuotes={() => void handleRefreshQuotes()}
           isUpdatingQuotes={isUpdatingQuotes}
+          compareMode={compareMode}
+          compareKeys={compareKeys}
+          onToggleCompareMode={() => setCompareMode((prev) => !prev)}
+          onToggleCompareKey={toggleCompareKey}
+          onOpenCompare={() => setCompareModalOpen(true)}
         />
       ) : (
         <>
@@ -1904,6 +1967,35 @@ export function HoldingsView() {
               onChange={handleYieldDisplayModeChange}
               idPrefix="holdings"
             />
+
+            <button
+              type="button"
+              id="holdings-toggle-compare"
+              aria-pressed={compareMode}
+              onClick={() => setCompareMode((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                compareMode
+                  ? "border-brand bg-brand-soft text-brand"
+                  : "border-hairline bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
+              }`}
+            >
+              <span>{compareMode ? "比較選択中" : "銘柄比較"}</span>
+              {compareKeys.length > 0 && (
+                <span className="tabular-nums rounded-full bg-brand px-1.5 py-0.25 text-[10px] font-bold text-white">
+                  {compareKeys.length}
+                </span>
+              )}
+            </button>
+            {compareMode && (
+              <button
+                type="button"
+                id="holdings-open-compare-toolbar"
+                onClick={() => setCompareModalOpen(true)}
+                className="rounded-lg bg-brand px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+              >
+                比較画面を開く
+              </button>
+            )}
           </div>
 
           <div className="relative w-full lg:w-60">
@@ -1987,11 +2079,11 @@ export function HoldingsView() {
                 <tbody className="divide-y divide-hairline">
                   {displayRows.map((row) => {
                     const holding = row.primaryHolding;
+                    const rowSymKey = getDividendSymbolKey(holding);
+                    const isCompared = compareKeys.includes(rowSymKey);
                     const positive = row.pnlJpy >= 0;
                     const isFund = holding.market === "FUND";
-                    const hasNote = Boolean(
-                      symbolNotes[getDividendSymbolKey(holding)],
-                    );
+                    const hasNote = Boolean(symbolNotes[rowSymKey]);
                     const yieldDisplay = resolveHoldingYieldDisplay({
                       mode: yieldDisplayMode,
                       dividendYieldNet: row.dividendYieldNet,
@@ -2001,11 +2093,31 @@ export function HoldingsView() {
                     return (
                       <tr
                         key={row.rowKey}
-                        onClick={() => setSelectedRowKey(row.rowKey)}
-                        className="cursor-pointer transition-colors hover:bg-brand-soft/45"
+                        onClick={() =>
+                          compareMode
+                            ? toggleCompareKey(rowSymKey)
+                            : setSelectedRowKey(row.rowKey)
+                        }
+                        className={`cursor-pointer transition-colors ${
+                          isCompared
+                            ? "bg-brand-soft/60 ring-1 ring-inset ring-brand/40"
+                            : "hover:bg-brand-soft/45"
+                        }`}
                       >
                         <td className="px-4 py-3.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {compareMode && (
+                              <span
+                                className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] font-bold ${
+                                  isCompared
+                                    ? "border-brand bg-brand text-white"
+                                    : "border-border-strong bg-card text-transparent"
+                                }`}
+                                aria-hidden="true"
+                              >
+                                ✓
+                              </span>
+                            )}
                             {!isFund && (
                               <span className="font-mono text-xs font-semibold text-brand">
                                 {holding.symbol}
@@ -2160,11 +2272,11 @@ export function HoldingsView() {
           <div className="space-y-2.5 lg:hidden">
             {displayRows.map((row) => {
               const holding = row.primaryHolding;
+              const rowSymKey = getDividendSymbolKey(holding);
+              const isCompared = compareKeys.includes(rowSymKey);
               const positive = row.pnlJpy >= 0;
               const isFund = holding.market === "FUND";
-              const hasNote = Boolean(
-                symbolNotes[getDividendSymbolKey(holding)],
-              );
+              const hasNote = Boolean(symbolNotes[rowSymKey]);
               const yieldDisplay = resolveHoldingYieldDisplay({
                 mode: yieldDisplayMode,
                 dividendYieldNet: row.dividendYieldNet,
@@ -2175,8 +2287,16 @@ export function HoldingsView() {
                 <button
                   key={row.rowKey}
                   type="button"
-                  onClick={() => setSelectedRowKey(row.rowKey)}
-                  className="block w-full rounded-xl border border-hairline bg-card p-4 text-left shadow-2xs transition-colors active:bg-subtle/60"
+                  onClick={() =>
+                    compareMode
+                      ? toggleCompareKey(rowSymKey)
+                      : setSelectedRowKey(row.rowKey)
+                  }
+                  className={`block w-full rounded-xl border p-4 text-left shadow-2xs transition-colors active:bg-subtle/60 ${
+                    isCompared
+                      ? "border-brand bg-brand-soft/40 ring-1 ring-brand/40"
+                      : "border-hairline bg-card"
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -2186,6 +2306,17 @@ export function HoldingsView() {
                         sector={holding.sector}
                         size="card"
                       >
+                        {compareMode && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              isCompared
+                                ? "bg-brand text-white"
+                                : "border border-border-strong bg-card text-ink-muted"
+                            }`}
+                          >
+                            {isCompared ? "選択中" : "比較選択"}
+                          </span>
+                        )}
                         {row.accountTypes.map((acc) => (
                           <span
                             key={acc}
@@ -2679,6 +2810,13 @@ export function HoldingsView() {
                   currency={selectedRow.primaryHolding.currency}
                   currentPrice={selectedRow.currentPrice}
                   avgCost={selectedRow.avgCost}
+                  targetPrice={currentNote?.targetPrice}
+                  stopPrice={currentNote?.stopPrice}
+                  targetBuyPrice={
+                    watchlist.find(
+                      (w) => getDividendSymbolKey(w) === selectedSymKey,
+                    )?.targetBuyPrice
+                  }
                   updatedAt={selectedRow.primaryHolding.updatedAt}
                   trades={selectedAllTrades}
                   dataMode={dataMode}
@@ -2794,6 +2932,34 @@ export function HoldingsView() {
                 />
               )}
 
+              <BuySimulatorSection
+                key={`sim-${selectedRow.rowKey}`}
+                mode="add"
+                symbolKey={selectedSymKey}
+                market={selectedRow.primaryHolding.market}
+                currency={selectedRow.primaryHolding.currency}
+                priceUnit={selectedRow.primaryHolding.priceUnit}
+                sector={selectedRow.primaryHolding.sector}
+                defaultAccountType={selectedRow.primaryHolding.accountType}
+                currentQuantity={selectedRow.quantity}
+                currentAvgCost={selectedRow.avgCost}
+                currentAvgFxRate={selectedRow.effectiveAvgFxRate}
+                currentPrice={selectedRow.currentPrice}
+                targetBuyPrice={
+                  watchlist.find(
+                    (w) => getDividendSymbolKey(w) === selectedSymKey,
+                  )?.targetBuyPrice
+                }
+                annualDividendPerShare={
+                  selectedDividendInfo?.forecast &&
+                  !selectedDividendInfo.forecast.noDividend
+                    ? selectedDividendInfo.forecast.annualDividendPerShare
+                    : 0
+                }
+                benefit={shareholderBenefits[selectedSymKey]}
+                privacyMode={privacyMode}
+              />
+
               <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
                 <div className="flex justify-between py-2.5">
                   <dt className="text-ink-muted">
@@ -2886,6 +3052,72 @@ export function HoldingsView() {
         onChange={setHoldingForm}
         onSubmit={handleSaveHoldingForm}
         onClose={closeHoldingModal}
+      />
+
+      {/* Floating Compare Bar */}
+      {compareKeys.length > 0 && !compareModalOpen && (
+        <div
+          role="region"
+          aria-label="銘柄比較バー"
+          className="fixed inset-x-4 bottom-20 z-30 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-brand/40 bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur md:bottom-6"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold text-brand">
+              比較選択 {compareKeys.length}/{MAX_COMPARE_ITEMS}
+            </span>
+            {compareKeys.map((k) => {
+              const cand = compareCandidates.find((c) => c.symbolKey === k);
+              return (
+                <span
+                  key={k}
+                  className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[11px] font-semibold text-ink"
+                >
+                  <span className="max-w-[90px] truncate">
+                    {cand?.symbol || cand?.name || k}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleCompareKey(k)}
+                    aria-label={`${cand?.name ?? k}を比較から外す`}
+                    className="text-ink-muted hover:text-ink"
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompareKeys([])}
+              className="rounded-lg px-2 py-1 text-xs font-medium text-ink-muted hover:bg-subtle hover:text-ink"
+            >
+              クリア
+            </button>
+            <button
+              type="button"
+              id="open-compare-modal"
+              disabled={compareKeys.length < 2}
+              onClick={() => setCompareModalOpen(true)}
+              className="rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-hover disabled:opacity-50"
+            >
+              比較を開く{compareKeys.length < 2 ? "（2銘柄〜）" : ""}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <StockCompareModal
+        open={compareModalOpen}
+        candidates={compareCandidates}
+        selectedKeys={compareKeys}
+        dataMode={dataMode}
+        privacyMode={privacyMode}
+        onAddKey={toggleCompareKey}
+        onRemoveKey={toggleCompareKey}
+        onClearKeys={() => setCompareKeys([])}
+        onClose={() => setCompareModalOpen(false)}
       />
     </div>
   );

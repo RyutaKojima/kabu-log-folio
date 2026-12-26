@@ -33,8 +33,10 @@
 | `SymbolNoteSection` | `src/components/symbol-note-section.tsx` | 銘柄投資ノート（投資仮説・目標株価・撤退ライン）の閲覧・追加・編集フォーム（`key={symbolKey}` を付与） |
 | `ExternalStockLinks` | `src/components/external-stock-links.tsx` | 四季報・優待・銘柄評価など外部サイトへのリンクチップ群 |
 | `YutaiSection` | `src/components/yutai-section.tsx` | 日本株の株主優待・総合利回り表示、編集、削除、自動取得（`key` を付与し、ウォッチリストでは `costYieldLabel` / `referenceNote` で試算基準を明示） |
-| `StockPriceChart` | `src/components/stock-price-chart.tsx` | 価格推移・売買タイミング埋め込みチャート |
+| `StockPriceChart` | `src/components/stock-price-chart.tsx` | 価格推移・売買タイミング埋め込みチャート（平均取得単価＋目標株価・見直しライン・目標買値の水平参照ライン描画・トグル対応） |
 | `DividendSafetySection` | `src/components/dividend-safety-section.tsx` | 配当の安全性（履歴ベース: 連続増配・減配回数・年平均増配率・年別配当推移）。詳細モーダル §7「配当情報」ブロック内に両画面共通で配置 |
+| `BuySimulatorSection` | `src/components/buy-simulator-section.tsx` | 買い増し・ナンピン／新規購入シミュレーター（株数/予算指定、想定単価、口座区分、平均取得単価・配当・構成比・NISA残枠・優待条件達成試算）。詳細モーダル §8 直後に配置 |
+| `StockCompareModal` | `src/components/stock-compare-modal.tsx` | 保有銘柄・ウォッチリストを横断して 2〜4 銘柄を比較する横並び比較モーダル（正規化価格推移・利回り・優待・配当安全性・52週レンジ） |
 | `StockRecentTradesSection` | `src/components/stock-detail-parts.tsx` | 直近売買記録リスト（日付・売買区分・数量×単価・受渡金額、全件リンク付き） |
 
 ---
@@ -62,7 +64,7 @@
 5. **銘柄投資ノート**（`SymbolNoteSection`・インライン編集対応）
 6. **価格推移・売買タイミング**（`mt-5 border-t border-hairline pt-4` ＋ `StockPriceChart`）
 7. **配当情報**（`mt-5 border-t border-hairline pt-4` ＋ 3列 `rounded-xl bg-subtle/60 p-3 text-xs` ＋ `/dividends` リンク）
-8. **株主優待・総合利回り**（`item.market === "JP"` 時、`YutaiSection`）
+8. **株主優待・総合利回り**（`item.market === "JP"` 時、`YutaiSection`）＋ **買い増し・新規購入シミュレーター**（`BuySimulatorSection`）
 9. **メタ情報一覧**（`dl.tabular-nums.mt-4.divide-y.divide-hairline.text-sm`）
 10. **この銘柄の直近売買記録**（`StockRecentTradesSection`）
 

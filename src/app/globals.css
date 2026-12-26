@@ -28,6 +28,9 @@
   --chart-cost-bg: #eef2ff;
   --chart-cost-border: #c7d2fe;
   --chart-cost-ink: #4338ca;
+  --chart-buy-bg: #fffbeb;
+  --chart-buy-border: #fcd34d;
+  --chart-buy-ink: #b45309;
 }
 
 .dark {
@@ -56,6 +59,9 @@
   --chart-cost-bg: #1e1b4b;
   --chart-cost-border: #4338ca;
   --chart-cost-ink: #a5b4fc;
+  --chart-buy-bg: #451a03;
+  --chart-buy-border: #b45309;
+  --chart-buy-ink: #fcd34d;
 }
 
 /* Gain/loss color schemes (settings: colorMode) */

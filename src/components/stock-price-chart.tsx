@@ -10,6 +10,10 @@ import {
   formatQuantity,
   getDividendSymbolKey,
 } from "@/lib/format";
+import {
+  buildPriceReferenceLines,
+  resolveLabelPositions,
+} from "@/lib/chart-lines";
 import { resolveFundCode } from "@/lib/fund-nav";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { buildAnchoredPriceSeries } from "@/lib/price-series";
@@ -202,6 +206,9 @@ export interface StockPriceChartProps {
   currency: Currency;
   currentPrice: number;
   avgCost?: number;
+  targetPrice?: number;
+  stopPrice?: number;
+  targetBuyPrice?: number;
   updatedAt?: string;
   trades: Trade[];
   dataMode: DataMode;
@@ -219,6 +226,9 @@ export function StockPriceChart({
   currency,
   currentPrice,
   avgCost,
+  targetPrice,
+  stopPrice,
+  targetBuyPrice,
   updatedAt,
   trades,
   dataMode,
@@ -238,6 +248,7 @@ export function StockPriceChart({
   const [range, setRange] = useState<PriceHistoryRange>(defaultRange);
   const [chartStyle, setChartStyle] = useState<ChartStyle>("line");
   const [showAvgCost, setShowAvgCost] = useState(true);
+  const [showPriceLines, setShowPriceLines] = useState(true);
   const [showTrades, setShowTrades] = useState(true);
   const [showMa, setShowMa] = useState(false);
   const [showVolume, setShowVolume] = useState(false);
@@ -463,9 +474,17 @@ export function StockPriceChart({
         maxVolume = p.volume;
       }
     }
-    if (showAvgCost && typeof avgCost === "number" && avgCost > 0) {
-      minPrice = Math.min(minPrice, avgCost);
-      maxPrice = Math.max(maxPrice, avgCost);
+    const activeRefLines = buildPriceReferenceLines({
+      avgCost,
+      targetPrice,
+      stopPrice,
+      targetBuyPrice,
+      showAvgCost,
+      showPriceLines,
+    });
+    for (const refLine of activeRefLines) {
+      minPrice = Math.min(minPrice, refLine.price);
+      maxPrice = Math.max(maxPrice, refLine.price);
     }
     if (showTrades) {
       for (const t of visibleTrades) {
@@ -613,6 +632,25 @@ export function StockPriceChart({
     const buyCount = visibleTrades.filter((t) => t.side === "BUY").length;
     const sellCount = visibleTrades.filter((t) => t.side === "SELL").length;
 
+    const pillHeight = 15;
+    const rawRefLines = activeRefLines.map((line) => ({
+      ...line,
+      rawY: yOfPrice(line.price),
+    }));
+    const labelTops = resolveLabelPositions(
+      rawRefLines.map((l) => ({ id: l.id, rawY: l.rawY })),
+      padTop,
+      padTop + plotH,
+      pillHeight,
+      2,
+    );
+    const positionedRefLines = rawRefLines.map((l) => ({
+      ...l,
+      y: l.rawY,
+      labelTop: labelTops[l.id] ?? Math.max(padTop, l.rawY - pillHeight - 2),
+      pillHeight,
+    }));
+
     return {
       minTs,
       maxTs,
@@ -622,6 +660,7 @@ export function StockPriceChart({
       maxVolume,
       yOfPrice,
       visibleSplits,
+      referenceLines: positionedRefLines,
       plottedPoints,
       linePath,
       areaPath,
@@ -645,7 +684,11 @@ export function StockPriceChart({
     trades,
     effectiveChartStyle,
     showAvgCost,
+    showPriceLines,
     avgCost,
+    targetPrice,
+    stopPrice,
+    targetBuyPrice,
     showTrades,
     showMa,
     plotW,
@@ -785,10 +828,10 @@ export function StockPriceChart({
   };
 
   const lineColor = "var(--chart-line)";
-  const avgCostY =
-    computed && showAvgCost && typeof avgCost === "number" && avgCost > 0
-      ? computed.yOfPrice(avgCost)
-      : null;
+  const hasAnyPriceLine =
+    (typeof targetPrice === "number" && Number.isFinite(targetPrice) && targetPrice > 0) ||
+    (typeof stopPrice === "number" && Number.isFinite(stopPrice) && stopPrice > 0) ||
+    (typeof targetBuyPrice === "number" && Number.isFinite(targetBuyPrice) && targetBuyPrice > 0);
 
   // Memoize static SVG layers so dragging the crosshair at 60-120fps only
   // updates the lightweight crosshair overlay instead of re-diffing every bar/path.
@@ -969,41 +1012,46 @@ export function StockPriceChart({
           />
         ))}
 
-        {/* Average Cost Reference Line */}
-        {avgCostY !== null && typeof avgCost === "number" && (
-          <g>
-            <line
-              x1={padLeft}
-              y1={avgCostY}
-              x2={width - padRight}
-              y2={avgCostY}
-              stroke="#6366f1"
-              strokeWidth={1.3}
-              strokeDasharray="5 4"
-            />
-            <rect
-              x={width - padRight - 108}
-              y={Math.max(padTop, avgCostY - 17)}
-              width={106}
-              height={15}
-              rx={4}
-              fill="var(--chart-cost-bg)"
-              stroke="var(--chart-cost-border)"
-              strokeWidth={0.8}
-            />
-            <text
-              x={width - padRight - 55}
-              y={Math.max(padTop, avgCostY - 17) + 11}
-              textAnchor="middle"
-              fontSize={9.5}
-              fontWeight={600}
-              fill="var(--chart-cost-ink)"
-              className="tabular-nums"
-            >
-              取得 {formatAxisPrice(avgCost, currency)}
-            </text>
-          </g>
-        )}
+        {/* Price Reference Lines (Avg Cost / Target / Stop / Target Buy) */}
+        {computed.referenceLines.map((line) => {
+          const text = `${line.prefix} ${formatAxisPrice(line.price, currency)}`;
+          const pillW = Math.max(92, text.length * 7.2 + 16);
+          const pillX = width - padRight - pillW;
+          return (
+            <g key={line.id} pointerEvents="none">
+              <line
+                x1={padLeft}
+                y1={line.y}
+                x2={width - padRight}
+                y2={line.y}
+                stroke={line.stroke}
+                strokeWidth={1.3}
+                strokeDasharray={line.strokeDasharray}
+              />
+              <rect
+                x={pillX}
+                y={line.labelTop}
+                width={pillW}
+                height={line.pillHeight}
+                rx={4}
+                fill={line.pillBg}
+                stroke={line.pillBorder}
+                strokeWidth={0.8}
+              />
+              <text
+                x={pillX + pillW / 2}
+                y={line.labelTop + 11}
+                textAnchor="middle"
+                fontSize={9.5}
+                fontWeight={600}
+                fill={line.pillInk}
+                className="tabular-nums"
+              >
+                {text}
+              </text>
+            </g>
+          );
+        })}
         {/* Stock Split Vertical Lines & Badges */}
         {computed.visibleSplits.map((s) => {
           const pillW = Math.max(54, s.label.length * 7.5 + 12);
@@ -1059,8 +1107,6 @@ export function StockPriceChart({
     volumeBandH,
     plotH,
     effectiveChartStyle,
-    avgCostY,
-    avgCost,
   ]);
 
   if (!computed) {
@@ -1235,6 +1281,17 @@ export function StockPriceChart({
                 className="h-3.5 w-3.5 rounded accent-brand"
               />
               <span>平均取得単価</span>
+            </label>
+          )}
+          {hasAnyPriceLine && (
+            <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">
+              <input
+                type="checkbox"
+                checked={showPriceLines}
+                onChange={(e) => setShowPriceLines(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-brand"
+              />
+              <span>目標・買値ライン</span>
             </label>
           )}
           <label className="inline-flex cursor-pointer items-center gap-1 text-ink-secondary select-none">

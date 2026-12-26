@@ -35,6 +35,7 @@ import type {
   Trade,
 } from "@/lib/types";
 import { EventsCalendarCard } from "./events-calendar-card";
+import { PortfolioRiskSection } from "./portfolio-risk-section";
 import { TradePerformanceCard } from "./trade-performance-card";
 
 const CLIENT_BOOT_YEAR =
@@ -321,6 +322,7 @@ export function AnalyticsView() {
     holdings,
     trades,
     dividends,
+    dividendForecasts,
     dailySnapshots,
     nisaConfig,
     usdJpyRate,
@@ -1005,6 +1007,12 @@ export function AnalyticsView() {
             資産推移・指数比較
           </a>
           <a
+            href="#section-risk-stress"
+            className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
+          >
+            リスク・ストレステスト
+          </a>
+          <a
             href="#section-nisa"
             className="rounded-lg border border-hairline bg-card px-3 py-1.5 font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
           >
@@ -1393,6 +1401,22 @@ export function AnalyticsView() {
           </div>
         )}
       </section>
+
+      {/* SECTION 1.5: Risk Metrics, Drawdown & Stress Test */}
+      <PortfolioRiskSection
+        chartSeries={chartSeries}
+        activeBenchmarks={activeBenchmarks}
+        rangeLabel={
+          sourceMode === "recorded"
+            ? "記録全期間"
+            : (RANGE_OPTIONS.find((o) => o.value === range)?.label ?? range)
+        }
+        holdings={holdings}
+        dividendForecasts={dividendForecasts}
+        derivedFxMap={derivedFxMap}
+        usdJpyRate={usdJpyRate}
+        privacyMode={privacyMode}
+      />
 
       {/* SECTION 2 (④): New NISA Tax-Exempt Quota Tracker */}
       <section
