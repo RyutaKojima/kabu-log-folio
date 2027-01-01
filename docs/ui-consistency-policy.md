@@ -13,7 +13,7 @@
 | **識別・バッジ** | 口座区分（特定 / NISA等）、`N口座合算`、利回りチップ（`優待込` / `配当`） | 目標到達・接近シグナル（`目標買値到達` / `あと +X%`）、`優待あり` | 証券コード/ティッカー、市場区分（`FUND` は teal）、セクター、`ノート` バッジ |
 | **主要KPI** | 評価額（円換算）、評価損益・損益率、前日比（円換算）、米国株の為替損益内訳 | 現在値（＋前日比）、目標買値、目標までの乖離、想定利回り（総合 / 配当のみ切替） | 数値の `tabular-nums` 揃え、損益・上昇下落カラー（`text-gain` / `text-loss`）、マスク対応、利回り表示切替（`総合利回り` / `配当のみ`） |
 | **カード3列指標** | 保有株数（口数） / 取得単価 / 現在値（基準価額）＋前日比 | 目標買値 / 目標までの乖離 / 想定利回り（総合 / 配当のみ切替・現在値 / 目標時） | 3列グリッド、`rounded-lg bg-subtle/60 p-2.5 text-xs`、ラベル `text-[10px]`、値 `font-semibold` |
-| **詳細ヘッダー操作** | 編集 / 削除（インライン確認） / 閉じる | 保有へ登録 / 編集 / 削除（インライン確認） / 閉じる | `StockDetailHeader` 使用、SVG `×` 閉じるボタン |
+| **詳細ヘッダー操作** | 編集 / 削除（インライン確認） / 閉じる | 保有へ登録 / 編集 / 削除（インライン確認） / 閉じる | `StockDetailHeader` 使用（スクロール時も証券コード/投資信託は市場区分・銘柄名・SVG `×` 閉じるボタンを上部固定） |
 | **メモ・ノート** | 口座別内訳（合算時のみ） | ウォッチメモ（`item.memo`） | 銘柄投資ノート（`SymbolNoteSection`・閲覧＋インライン編集対応） |
 | **外部連携・分析** | — | — | 外部サイトリンク（`ExternalStockLinks`）、価格推移・売買チャート（`StockPriceChart`） |
 | **配当・優待** | 保有株数ベース年間予想（税引後）、YOC / 時価利回り | 1株年間予想、想定配当利回り（現在値 / 目標時）、単元株（必要株数/100株）基準の優待試算 | 配当情報（受取累計実績・支払月・`/dividends` 遷移含む）、株主優待（`YutaiSection`・個別/一括/登録時の自動取得） |
@@ -28,7 +28,7 @@
 | コンポーネント | ファイル | 用途 |
 | --- | --- | --- |
 | `StockIdentityBadges` | `src/components/stock-detail-parts.tsx` | 証券コード・市場区分・セクター・各種状態バッジの統一描画（`size="card" \| "detail"`） |
-| `StockDetailHeader` | `src/components/stock-detail-parts.tsx` | 詳細モーダルのヘッダー（左: バッジ＋銘柄名 / 右: 操作ボタン＋SVG閉じるボタン） |
+| `StockDetailHeader` | `src/components/stock-detail-parts.tsx` | 詳細モーダルのヘッダー（保有・ウォッチ・売買記録共通）。1段目に証券コード（`FUND` またはコード空時は市場区分）・銘柄名・SVG閉じるボタンを `sticky top-0` で上部固定し、2段目に補助バッジ・操作ボタンを配置。`sticky` 動作と上端密着のため **必ず `overflow-y-auto` スクロールコンテナの直接の子要素** として配置し、スクロールコンテナの上パディングは `pt-0`（上余白は `PullToCloseHandle` 側で確保）とする |
 | `YieldDisplayToggle` | `src/components/stock-detail-parts.tsx` | 一覧の利回り表示切替セグメントボタン（`総合利回り` / `配当のみ`、状態は `YIELD_DISPLAY_STATE_KEY` で共有） |
 | `SymbolNoteSection` | `src/components/symbol-note-section.tsx` | 銘柄投資ノート（投資仮説・目標株価・撤退ライン）の閲覧・追加・編集フォーム（`key={symbolKey}` を付与） |
 | `ExternalStockLinks` | `src/components/external-stock-links.tsx` | 四季報・優待・銘柄評価など外部サイトへのリンクチップ群 |

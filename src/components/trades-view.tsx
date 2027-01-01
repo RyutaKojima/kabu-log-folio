@@ -39,6 +39,7 @@ import type {
 } from "@/lib/types";
 import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { PullToCloseHandle, usePullToClose } from "@/lib/use-pull-to-close";
+import { StockDetailHeader } from "./stock-detail-parts";
 import { StockPriceChart } from "./stock-price-chart";
 
 function ReviewPicker({
@@ -1528,16 +1529,22 @@ export function TradesView() {
           />
           <div
             ref={detailScrollRef}
-            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
+            className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-0 pb-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:px-6 sm:pt-0 sm:pb-6"
             onClick={(e) => e.stopPropagation()}
           >
             <PullToCloseHandle
               pullState={detailPullState}
               progressRef={detailPullProgressRef}
             />
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
+            <StockDetailHeader
+              titleId="trade-detail-title"
+              symbol={selectedTrade.symbol}
+              name={selectedTrade.name}
+              market={selectedTrade.market}
+              closeButtonId="close-trade-detail"
+              onClose={closeDetail}
+              badges={
+                <>
                   <span
                     className={`rounded px-2 py-0.5 text-xs font-semibold ${
                       selectedTrade.side === "BUY"
@@ -1547,86 +1554,49 @@ export function TradesView() {
                   >
                     {SIDE_LABELS[selectedTrade.side]}
                   </span>
-                  {selectedTrade.market !== "FUND" && (
-                    <span className="font-mono text-xs font-bold text-brand">
-                      {selectedTrade.symbol}
-                    </span>
-                  )}
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                      selectedTrade.market === "FUND"
-                        ? "bg-teal-50 text-teal-800"
-                        : "bg-subtle text-ink-secondary"
-                    }`}
-                  >
-                    {MARKET_LABELS[selectedTrade.market]}
-                  </span>
                   <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary">
                     {ACCOUNT_LABELS[selectedTrade.accountType]}
                   </span>
-                </div>
-                <h2
-                  id="trade-detail-title"
-                  className="mt-1.5 text-lg font-bold text-ink"
-                >
-                  {selectedTrade.name}
-                </h2>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEditTradeModal(selectedTrade)}
-                  className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
-                >
-                  編集
-                </button>
-                {confirmDeleteId === selectedTrade.id ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTrade(selectedTrade.id)}
-                      className="rounded-lg bg-loss px-2.5 py-1.5 text-xs font-semibold text-white"
-                    >
-                      削除確定
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="rounded-lg px-2 py-1.5 text-xs text-ink-muted hover:bg-subtle"
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
+                </>
+              }
+              actions={
+                <>
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteId(selectedTrade.id)}
-                    className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-loss hover:bg-loss-bg"
+                    onClick={() => openEditTradeModal(selectedTrade)}
+                    className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink"
                   >
-                    削除
+                    編集
                   </button>
-                )}
-                <button
-                  type="button"
-                  id="close-trade-detail"
-                  onClick={closeDetail}
-                  aria-label="閉じる"
-                  className="rounded-lg p-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                    className="h-5 w-5"
-                    aria-hidden="true"
-                  >
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
+                  {confirmDeleteId === selectedTrade.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTrade(selectedTrade.id)}
+                        className="rounded-lg bg-loss px-2.5 py-1.5 text-xs font-semibold text-white"
+                      >
+                        削除確定
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg px-2 py-1.5 text-xs text-ink-muted hover:bg-subtle"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selectedTrade.id)}
+                      className="rounded-lg border border-hairline px-2.5 py-1.5 text-xs font-semibold text-loss hover:bg-loss-bg"
+                    >
+                      削除
+                    </button>
+                  )}
+                </>
+              }
+            />
 
             <dl className="tabular-nums mt-4 divide-y divide-hairline text-sm">
               <div className="flex justify-between py-2.5">

@@ -1598,7 +1598,7 @@ export function WatchlistPanel({
             />
             <div
               ref={detailScrollRef}
-              className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card p-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:p-6"
+              className="relative z-10 isolate max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-0 pb-5 shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-w-2xl sm:rounded-2xl sm:px-6 sm:pt-0 sm:pb-6"
               onClick={(event) => event.stopPropagation()}
             >
               <PullToCloseHandle

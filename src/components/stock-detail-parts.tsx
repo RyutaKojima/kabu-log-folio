@@ -70,7 +70,9 @@ interface StockDetailHeaderProps {
 }
 
 /**
- * Shared header for held stock and watchlist detail modals.
+ * Shared header for detail modals (holdings, watchlist, and trades).
+ * Keeps symbol/market badge, stock name, and close button sticky at the top while scrolling.
+ * Must be rendered as a direct child of the modal's overflow-y-auto scroll container so sticky works.
  */
 export function StockDetailHeader({
   titleId,
@@ -83,44 +85,87 @@ export function StockDetailHeader({
   closeButtonId,
   onClose,
 }: StockDetailHeaderProps) {
+  const isFund = market === "FUND";
+  const trimmedSymbol = symbol.trim();
+  const showSymbolInSticky = !isFund && Boolean(trimmedSymbol);
+  const hasSecondaryRow = Boolean(
+    showSymbolInSticky || badges || sector || actions,
+  );
+
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <StockIdentityBadges
-          symbol={symbol}
-          market={market}
-          sector={sector}
-          size="detail"
-        >
-          {badges}
-        </StockIdentityBadges>
-        <h2 id={titleId} className="mt-1 text-lg font-bold text-ink">
-          {name}
-        </h2>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {actions}
-        <button
-          type="button"
-          id={closeButtonId}
-          onClick={onClose}
-          aria-label="閉じる"
-          className="rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-ink"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            className="h-5 w-5"
-            aria-hidden="true"
+    <>
+      <div
+        data-testid="stock-detail-sticky-header"
+        className="sticky top-0 z-20 -mx-5 rounded-t-2xl border-b border-hairline bg-card px-5 pt-2.5 pb-2.5 sm:-mx-6 sm:px-6 sm:pt-3 sm:pb-3"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            {showSymbolInSticky ? (
+              <span className="mt-0.5 shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-xs font-bold text-brand">
+                {trimmedSymbol}
+              </span>
+            ) : (
+              <span
+                className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                  isFund
+                    ? "bg-teal-50 text-teal-800"
+                    : "bg-subtle text-ink-secondary"
+                }`}
+              >
+                {MARKET_LABELS[market]}
+              </span>
+            )}
+            <h2
+              id={titleId}
+              title={name}
+              className="min-w-0 line-clamp-2 text-base font-bold leading-snug text-ink sm:text-lg"
+            >
+              {name}
+            </h2>
+          </div>
+          <button
+            type="button"
+            id={closeButtonId}
+            onClick={onClose}
+            aria-label="閉じる"
+            className="-mt-0.5 -mr-1 shrink-0 rounded-lg p-1.5 text-ink-muted transition-colors hover:bg-subtle hover:text-ink"
           >
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              className="h-5 w-5"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
       </div>
-    </div>
+
+      {hasSecondaryRow && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {showSymbolInSticky && (
+              <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary">
+                {MARKET_LABELS[market]}
+              </span>
+            )}
+            {badges}
+            {sector && (
+              <span className="rounded border border-hairline px-1.5 py-0.5 text-[10px] text-ink-muted">
+                {sector}
+              </span>
+            )}
+          </div>
+          {actions && (
+            <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
