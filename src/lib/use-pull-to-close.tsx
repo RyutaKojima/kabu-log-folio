@@ -496,30 +496,32 @@ export function PullToCloseHandle({
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none -mt-2 mb-2 flex h-5 select-none items-center justify-center"
+      className="pointer-events-none flex select-none items-center justify-center pt-3 pb-1 sm:pt-3.5"
     >
-      {active ? (
-        <div
-          className={`relative inline-flex items-center gap-1 overflow-hidden rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
-            ready
-              ? "border-brand bg-brand text-white shadow-xs"
-              : "border-hairline bg-subtle/90 text-ink-secondary"
-          }`}
-        >
-          {!ready && (
-            <div
-              ref={progressRef}
-              className="pointer-events-none absolute inset-0 origin-left bg-brand/15"
-              style={{ transform: "scaleX(0)" }}
-            />
-          )}
-          <span className="relative z-10 leading-none">
-            {source === "wheel" ? "↑" : "↓"} {label}
-          </span>
-        </div>
-      ) : (
-        <div className="h-1 w-10 rounded-full bg-border-strong/75" />
-      )}
+      <div className="flex h-5 items-center justify-center">
+        {active ? (
+          <div
+            className={`relative inline-flex items-center gap-1 overflow-hidden rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              ready
+                ? "border-brand bg-brand text-white shadow-xs"
+                : "border-hairline bg-subtle/90 text-ink-secondary"
+            }`}
+          >
+            {!ready && (
+              <div
+                ref={progressRef}
+                className="pointer-events-none absolute inset-0 origin-left bg-brand/15"
+                style={{ transform: "scaleX(0)" }}
+              />
+            )}
+            <span className="relative z-10 leading-none">
+              {source === "wheel" ? "↑" : "↓"} {label}
+            </span>
+          </div>
+        ) : (
+          <div className="h-1 w-10 rounded-full bg-border-strong/75" />
+        )}
+      </div>
     </div>
   );
 }
