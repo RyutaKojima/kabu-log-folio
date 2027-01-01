@@ -34,7 +34,7 @@
 
 - **外部DB・認証なし**: 外部データベース（クラウドDB等）やログイン機構は使用しません。保有銘柄・ウォッチリスト・売買履歴・配当データ・メモ・設定はすべてお使いのブラウザの `localStorage`（および自動世代履歴用の `IndexedDB`）にのみ保存されます。
 - **データ移行・バックアップ**: 端末間のデータ移行やブラウザデータ消去への備えには、アプリ内の **「JSONバックアップ / 復元」** 機能（および直近操作を取り消せるローカル世代スナップショット機能）を使用します。
-- **市場データ取得API**: サーバーサイドの Route Handler（`/api/quotes`, `/api/price-history`, `/api/portfolio-history`, `/api/dividend-info`, `/api/sector-info`, `/api/yutai-info`, `/api/calendar-events`, `/api/dividend-history`）は証券コード／ティッカー／投信協会コードをもとに公開市場データを取得・中継するのみで、個人の資産額・保有数量・取引履歴を外部サーバーに保存することはありません。
+- **市場データ取得API**: サーバーサイドの Route Handler（`/api/quotes`, `/api/price-history`, `/api/portfolio-history`, `/api/dividend-info`, `/api/sector-info`, `/api/yutai-info`, `/api/calendar-events`, `/api/dividend-history`）は証券コード／ティッカー／投信協会コードおよび粗い期間区分（`5y` / `10y` / `max` 等）のみを受け取り公開市場データを取得・中継するのみで、個人の資産額・保有数量・取引日時・取引履歴を外部サーバーへ送信・保存することはありません。
 - **環境変数不要**: APIキーやDB接続情報などの環境変数設定なしで動作します。
 
 ## 技術スタック

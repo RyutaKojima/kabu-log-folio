@@ -8,6 +8,17 @@ import {
   formatPercent,
 } from "@/lib/format";
 import type { ShareholderBenefit, YutaiLookupItem } from "@/lib/types";
+import { resolveYutaiForShares } from "@/lib/yutai-parser";
+
+function getSafeExternalUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -80,50 +91,47 @@ export function YutaiSection({
     setFetchFeedback(null);
     try {
       const params = new URLSearchParams({ symbol: code });
-      if (typeof holdingQuantity === "number" && holdingQuantity > 0) {
-        params.set("shares", String(holdingQuantity));
-      }
       const res = await fetch(`/api/yutai-info?${params.toString()}`);
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
       const data = (await res.json()) as YutaiLookupItem;
+      const safeSourceUrl = getSafeExternalUrl(data.sourceUrl);
       if (data.status === "ok") {
+        const resolved = resolveYutaiForShares(data, holdingQuantity);
         setAnnualValueDraft(
-          typeof data.annualValueJpy === "number" && data.annualValueJpy > 0
-            ? String(data.annualValueJpy)
-            : "",
+          resolved.annualValueJpy > 0 ? String(resolved.annualValueJpy) : "",
         );
         setRightsMonthsDraft(
-          data.rightsMonths && data.rightsMonths.length > 0
-            ? [...data.rightsMonths]
-            : [3],
+          resolved.rightsMonths.length > 0 ? [...resolved.rightsMonths] : [3],
         );
-        setDescriptionDraft(data.description ?? "");
+        setDescriptionDraft(resolved.description);
         setMinSharesDraft(
-          typeof data.minShares === "number" ? String(data.minShares) : "100",
+          typeof resolved.minShares === "number"
+            ? String(resolved.minShares)
+            : "100",
         );
-        setLongTermDraft(data.longTermCondition ?? "");
+        setLongTermDraft(resolved.longTermCondition ?? "");
         setEditing(true);
         setFetchFeedback({
-          tone: data.annualValueJpy && data.annualValueJpy > 0 ? "ok" : "warn",
+          tone: resolved.annualValueJpy > 0 ? "ok" : "warn",
           text:
-            data.annualValueJpy && data.annualValueJpy > 0
+            resolved.annualValueJpy > 0
               ? "優待情報を自動取得しました。内容と換算額を確認して「優待を保存」を押してください。"
               : "優待内容・権利月を取得しました。金額が読み取れなかったため、年間換算額を手動で入力してください。",
-          sourceUrl: data.sourceUrl,
+          sourceUrl: safeSourceUrl,
         });
       } else if (data.status === "no_benefit") {
         setFetchFeedback({
           tone: "warn",
           text: "Yahoo!ファイナンスJP上に株主優待情報はありませんでした。",
-          sourceUrl: data.sourceUrl,
+          sourceUrl: safeSourceUrl,
         });
       } else {
         setFetchFeedback({
           tone: "error",
           text: data.message ?? "優待情報の取得に失敗しました。",
-          sourceUrl: data.sourceUrl,
+          sourceUrl: safeSourceUrl,
         });
       }
     } catch {
@@ -245,7 +253,7 @@ export function YutaiSection({
             <a
               href={fetchFeedback.sourceUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="shrink-0 font-semibold underline underline-offset-2"
             >
               Yahoo!で確認 →

@@ -1,10 +1,22 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseJsonWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import type {
   AutoDividendEvent,
   AutoDividendInfoItem,
   Currency,
   Market,
 } from "@/lib/types";
+
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 interface YahooDividendChartJson {
   chart?: {
@@ -28,17 +40,6 @@ interface YahooDividendChartJson {
       description?: string;
     } | null;
   };
-}
-
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  return clean.replace(/\./g, "-");
 }
 
 function formatUtcDate(unixSeconds: number): string {
@@ -77,7 +78,7 @@ async function fetchSingleDividendInfo(
     };
   }
 
-  const yahooTicker = toYahooTicker(normalizedSymbol, market);
+  const yahooTicker = toValidatedYahooTicker(normalizedSymbol, market);
   if (!yahooTicker) {
     return {
       symbol: normalizedSymbol,
@@ -92,19 +93,15 @@ async function fetchSingleDividendInfo(
   )}?range=2y&interval=1mo&events=div`;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-
-    const upstream = await fetch(url, {
-      signal: controller.signal,
+    const upstream = await safeUpstreamFetch(url, {
+      timeoutMs: 6500,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "application/json",
       },
-      next: { revalidate: 3600 },
+      revalidate: 3600,
     });
-    clearTimeout(timer);
 
     if (!upstream.ok) {
       return {
@@ -115,7 +112,10 @@ async function fetchSingleDividendInfo(
       };
     }
 
-    const json = (await upstream.json()) as YahooDividendChartJson;
+    const json = await readResponseJsonWithLimit<YahooDividendChartJson>(
+      upstream,
+      MAX_UPSTREAM_JSON_BYTES,
+    );
     const result = json.chart?.result?.[0];
     if (!result) {
       return {
@@ -270,9 +270,16 @@ async function fetchSingleDividendInfo(
 }
 
 export async function GET(request: NextRequest) {
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "dividend-info:get",
+    maxRequests: 90,
+  });
+  if (guardResponse) return guardResponse;
+
   const { searchParams } = new URL(request.url);
-  const symbol = (searchParams.get("symbol") ?? "").trim();
-  const marketParam = (searchParams.get("market") ?? "JP").toUpperCase();
+  const symbol = asTrimmedString(searchParams.get("symbol"), 32);
+  const marketParam =
+    asTrimmedString(searchParams.get("market"), 16).toUpperCase() || "JP";
   const market: Market =
     marketParam === "US" || marketParam === "FUND" ? marketParam : "JP";
 
@@ -282,37 +289,43 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(item, {
     status: statusCode,
     headers: {
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=7200",
+      "Cache-Control":
+        statusCode === 200
+          ? "public, max-age=3600, stale-while-revalidate=7200"
+          : "private, no-store",
     },
   });
 }
 
-interface BatchRequestBody {
-  items?: Array<{ symbol?: string; market?: string }>;
-}
-
 export async function POST(request: NextRequest) {
-  let body: BatchRequestBody;
-  try {
-    body = (await request.json()) as BatchRequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "dividend-info:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rawItems = Array.isArray(body.items)
+    ? body.items.slice(0, MAX_RAW_ITEMS)
+    : [];
   if (rawItems.length === 0) {
-    return NextResponse.json({ results: [] });
+    return NextResponse.json(
+      { results: [] },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   // Deduplicate and cap batch size to avoid excessive upstream requests
   const deduped: Array<{ symbol: string; market: Market }> = [];
   const seen = new Set<string>();
   for (const raw of rawItems) {
-    const symbol = (raw.symbol ?? "").trim().toUpperCase();
-    const mRaw = (raw.market ?? "JP").toUpperCase();
+    if (!isPlainObject(raw)) continue;
+    const symbol = asTrimmedString(raw.symbol, 32).toUpperCase();
+    const mRaw = asTrimmedString(raw.market, 16).toUpperCase() || "JP";
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
     const key = `${market}|${symbol}`;
@@ -320,6 +333,13 @@ export async function POST(request: NextRequest) {
     seen.add(key);
     deduped.push({ symbol, market });
     if (deduped.length >= 50) break;
+  }
+
+  if (deduped.length === 0) {
+    return NextResponse.json(
+      { results: [] },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   // Bounded concurrency (3 workers) to stay gentle with upstream API
@@ -345,7 +365,7 @@ export async function POST(request: NextRequest) {
     { results },
     {
       headers: {
-        "Cache-Control": "private, max-age=300",
+        "Cache-Control": "private, no-store",
       },
     },
   );

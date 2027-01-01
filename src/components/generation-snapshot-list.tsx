@@ -70,7 +70,7 @@ export function GenerationSnapshotList({
             ローカル世代スナップショット（最大{MAX_GENERATION_SNAPSHOTS}世代）
           </div>
           <p className="mt-0.5 text-[11px] text-ink-muted">
-            CSV取込・削除・セクター補完・初期化の直前にブラウザ内（IndexedDB）へ自動保存されます。
+            CSV取込・削除・セクター補完・サンプル復元の直前にブラウザ内（IndexedDB）へ自動保存されます。
           </p>
         </div>
         <button

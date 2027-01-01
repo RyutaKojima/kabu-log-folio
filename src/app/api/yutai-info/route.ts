@@ -1,9 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseTextWithLimit,
+  safeUpstreamFetch,
+} from "@/lib/api-security";
 import type { YutaiLookupItem, YutaiLookupResponse } from "@/lib/types";
 import { parseYahooJpIncentiveHtml } from "@/lib/yutai-parser";
 
 const UA =
   "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)";
+const MAX_UPSTREAM_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 function normalizeJpCode(raw: string): string | null {
   const clean = raw
@@ -18,7 +28,6 @@ function normalizeJpCode(raw: string): string | null {
 async function fetchSingleYutaiInfo(params: {
   symbolKey: string;
   symbol: string;
-  holdingShares?: number;
 }): Promise<YutaiLookupItem> {
   const code = normalizeJpCode(params.symbol);
   if (!code) {
@@ -35,18 +44,15 @@ async function fetchSingleYutaiInfo(params: {
   )}/incentive`;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
-    const res = await fetch(sourceUrl, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(sourceUrl, {
+      timeoutMs: 5500,
       headers: {
         "User-Agent": UA,
         Accept: "text/html",
         "Accept-Language": "ja,en;q=0.5",
       },
-      next: { revalidate: 86400 },
+      revalidate: 86400,
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       return {
@@ -58,10 +64,9 @@ async function fetchSingleYutaiInfo(params: {
       };
     }
 
-    const html = await res.text();
+    const html = await readResponseTextWithLimit(res, MAX_UPSTREAM_HTML_BYTES);
     const parsed = parseYahooJpIncentiveHtml(html, {
       symbolCode: code,
-      holdingShares: params.holdingShares,
     });
 
     if (!parsed.hasBenefit) {
@@ -85,6 +90,9 @@ async function fetchSingleYutaiInfo(params: {
       longTermCondition: parsed.longTermCondition,
       category: parsed.category,
       sourceUrl: parsed.sourceUrl || sourceUrl,
+      tiers: parsed.tiers,
+      intro: parsed.intro,
+      isAnnualMentioned: parsed.isAnnualMentioned,
     };
   } catch (err) {
     return {
@@ -101,14 +109,14 @@ async function fetchSingleYutaiInfo(params: {
 }
 
 export async function GET(request: NextRequest) {
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "yutai-info:get",
+    maxRequests: 90,
+  });
+  if (guardResponse) return guardResponse;
+
   const { searchParams } = new URL(request.url);
-  const symbol = (searchParams.get("symbol") ?? "").trim();
-  const sharesRaw = (searchParams.get("shares") ?? "").trim();
-  const sharesNum = sharesRaw ? Number(sharesRaw) : undefined;
-  const holdingShares =
-    typeof sharesNum === "number" && Number.isFinite(sharesNum) && sharesNum > 0
-      ? sharesNum
-      : undefined;
+  const symbol = asTrimmedString(searchParams.get("symbol"), 32);
 
   if (!symbol) {
     return NextResponse.json(
@@ -118,60 +126,54 @@ export async function GET(request: NextRequest) {
         status: "unsupported",
         message: "銘柄コードを指定してください。",
       } satisfies YutaiLookupItem,
-      { status: 400 },
+      { status: 400, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 
   const item = await fetchSingleYutaiInfo({
     symbolKey: symbol.toUpperCase().replace(/\.T$/i, ""),
     symbol,
-    holdingShares,
   });
 
   return NextResponse.json(item, {
     headers: {
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+      "Cache-Control":
+        item.status === "error"
+          ? "private, no-store"
+          : "public, max-age=3600, stale-while-revalidate=86400",
     },
   });
 }
 
-interface BatchRequestBody {
-  items?: Array<{
-    symbolKey?: string;
-    symbol?: string;
-    shares?: number;
-  }>;
-}
-
 export async function POST(request: NextRequest) {
-  let body: BatchRequestBody;
-  try {
-    body = (await request.json()) as BatchRequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "yutai-info:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rawItems = Array.isArray(body.items)
+    ? body.items.slice(0, MAX_RAW_ITEMS)
+    : [];
   const deduped: Array<{
     symbolKey: string;
     symbol: string;
-    holdingShares?: number;
   }> = [];
   const seen = new Set<string>();
 
   for (const raw of rawItems) {
-    const symbol = (raw.symbol ?? "").trim().toUpperCase();
-    const symbolKey = (raw.symbolKey ?? "").trim() || symbol.replace(/\.T$/i, "");
+    if (!isPlainObject(raw)) continue;
+    const symbol = asTrimmedString(raw.symbol, 32).toUpperCase();
+    const symbolKey =
+      asTrimmedString(raw.symbolKey, 200) || symbol.replace(/\.T$/i, "");
     if (!symbolKey || !symbol || seen.has(symbolKey)) continue;
     seen.add(symbolKey);
-    const holdingShares =
-      typeof raw.shares === "number" && Number.isFinite(raw.shares) && raw.shares > 0
-        ? raw.shares
-        : undefined;
-    deduped.push({ symbolKey, symbol, holdingShares });
+    deduped.push({ symbolKey, symbol });
     if (deduped.length >= 40) break;
   }
 
@@ -198,7 +200,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(payload, {
     headers: {
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+      "Cache-Control": "private, no-store",
     },
   });
 }

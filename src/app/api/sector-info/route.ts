@@ -1,10 +1,24 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseJsonWithLimit,
+  readResponseTextWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import { extractJpStockNameFromYahooHtml } from "@/lib/jp-stock-name";
 import type {
   Market,
   SectorLookupItem,
   SectorLookupResponse,
 } from "@/lib/types";
+
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
+const MAX_UPSTREAM_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 interface YahooSearchResponse {
   quotes?: Array<{
@@ -17,17 +31,6 @@ interface YahooSearchResponse {
     industry?: string;
     industryDisp?: string;
   }>;
-}
-
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  return clean.replace(/\./g, "-");
 }
 
 function classifyFundOrEtfSector(
@@ -140,21 +143,18 @@ async function fetchYahooJpStockName(
     yahooTicker,
   )}`;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(url, {
+      timeoutMs: 5500,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "text/html",
         "Accept-Language": "ja,en;q=0.5",
       },
-      next: { revalidate: 86400 },
+      revalidate: 86400,
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
-    const html = await res.text();
+    const html = await readResponseTextWithLimit(res, MAX_UPSTREAM_HTML_BYTES);
     return extractJpStockNameFromYahooHtml(html);
   } catch {
     return null;
@@ -170,22 +170,22 @@ async function fetchYahooSearchExact(yahooTicker: string): Promise<{
   )}&quotesCount=5&newsCount=0`;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(url, {
+      timeoutMs: 6000,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "application/json",
       },
-      next: { revalidate: 86400 },
+      revalidate: 86400,
     });
-    clearTimeout(timer);
 
     if (!res.ok) return { ok: false };
 
-    const json = (await res.json()) as YahooSearchResponse;
+    const json = await readResponseJsonWithLimit<YahooSearchResponse>(
+      res,
+      MAX_UPSTREAM_JSON_BYTES,
+    );
     const quotes = Array.isArray(json.quotes) ? json.quotes : [];
     const exact =
       quotes.find(
@@ -221,7 +221,7 @@ async function lookupSingleSector(
     };
   }
 
-  const yahooTicker = toYahooTicker(item.symbol, item.market);
+  const yahooTicker = toValidatedYahooTicker(item.symbol, item.market);
   if (!yahooTicker) {
     return {
       key: item.key,
@@ -290,28 +290,21 @@ async function lookupSingleSector(
   };
 }
 
-interface RequestBody {
-  items?: Array<{
-    key?: string;
-    symbol?: string;
-    market?: string;
-    name?: string;
-  }>;
-  includeJapaneseName?: boolean;
-}
-
 export async function POST(request: NextRequest) {
-  let body: RequestBody;
-  try {
-    body = (await request.json()) as RequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "sector-info:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rawItems = Array.isArray(body.items)
+    ? body.items.slice(0, MAX_RAW_ITEMS)
+    : [];
   const includeJapaneseName = body.includeJapaneseName === true;
   const deduped: Array<{
     key: string;
@@ -322,13 +315,14 @@ export async function POST(request: NextRequest) {
   const seen = new Set<string>();
 
   for (const raw of rawItems) {
-    const mRaw = (raw.market ?? "JP").toUpperCase();
+    if (!isPlainObject(raw)) continue;
+    const mRaw = asTrimmedString(raw.market, 16).toUpperCase() || "JP";
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
-    const symbol = (raw.symbol ?? "").trim().toUpperCase();
-    const name = (raw.name ?? "").trim();
+    const symbol = asTrimmedString(raw.symbol, 32).toUpperCase();
+    const name = asTrimmedString(raw.name, 200);
     const key =
-      (raw.key ?? "").trim() ||
+      asTrimmedString(raw.key, 200) ||
       (market === "FUND" ? name.replace(/\s+/g, " ") : symbol);
     if (!key || seen.has(`${market}|${key}`)) continue;
     seen.add(`${market}|${key}`);
@@ -361,7 +355,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(payload, {
     headers: {
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+      "Cache-Control": "private, no-store",
     },
   });
 }

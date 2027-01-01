@@ -51,6 +51,18 @@ describe("google-drive-client", () => {
     expect(() =>
       parseDriveSyncDocument({ ...valid, payload: { bad: true } }),
     ).toThrow(DriveSyncError);
+    expect(() =>
+      parseDriveSyncDocument({
+        ...valid,
+        payload: {
+          ...valid.payload,
+          data: {
+            ...valid.payload.data,
+            holdings: [{ id: "bad-holding" }],
+          },
+        },
+      }),
+    ).toThrow(DriveSyncError);
   });
 
   it("queries appDataFolder in findSyncFile and handles empty results", async () => {

@@ -1,8 +1,6 @@
-export interface YutaiTier {
-  minShares: number;
-  text: string;
-  valueJpy?: number;
-}
+import type { YutaiLookupItem, YutaiTier } from "./types";
+
+export type { YutaiTier };
 
 export interface ParsedYutaiInfo {
   hasBenefit: boolean;
@@ -13,6 +11,8 @@ export interface ParsedYutaiInfo {
   longTermCondition?: string;
   category?: string;
   tiers: YutaiTier[];
+  intro?: string;
+  isAnnualMentioned?: boolean;
   sourceUrl: string;
 }
 
@@ -244,6 +244,129 @@ function parseContentTiers(contentHtml: string): YutaiTier[] {
   return Array.from(byShares.values()).sort((a, b) => a.minShares - b.minShares);
 }
 
+function buildYutaiDescription(params: {
+  introPlain: string;
+  matchedTier?: YutaiTier;
+  contentPlainText?: string;
+  category?: string;
+}): string {
+  let description = "";
+  const introShort = truncateText(params.introPlain, 80);
+  if (introShort && params.matchedTier) {
+    const tierPart = truncateText(params.matchedTier.text, 50);
+    description = introShort.includes(tierPart)
+      ? introShort
+      : `${introShort}（${params.matchedTier.minShares.toLocaleString("ja-JP")}株以上: ${tierPart}）`;
+  } else if (introShort) {
+    description = introShort;
+  } else if (params.matchedTier) {
+    description = `${params.matchedTier.minShares.toLocaleString("ja-JP")}株以上: ${params.matchedTier.text}`;
+  } else if (params.contentPlainText) {
+    description = params.contentPlainText;
+  } else if (params.category) {
+    description = params.category;
+  }
+  return truncateText(description, 120);
+}
+
+function selectYutaiTier(
+  tiers: YutaiTier[],
+  holdingShares?: number,
+): YutaiTier | undefined {
+  if (tiers.length === 0) return undefined;
+  let matchedTier: YutaiTier | undefined;
+  if (
+    typeof holdingShares === "number" &&
+    Number.isFinite(holdingShares) &&
+    holdingShares >= tiers[0].minShares
+  ) {
+    for (const tier of tiers) {
+      if (tier.minShares <= holdingShares) matchedTier = tier;
+    }
+  }
+  return matchedTier ?? tiers[0];
+}
+
+function annualizeYutaiValue(
+  baseValue: number,
+  rightsMonths: number[],
+  isAnnualMentioned: boolean,
+): number {
+  return baseValue > 0 && rightsMonths.length >= 2 && !isAnnualMentioned
+    ? baseValue * rightsMonths.length
+    : baseValue;
+}
+
+/**
+ * Resolves the shareholder benefit tier, description, and estimated annual JPY value
+ * client-side using holdingShares so share counts never need to be sent to the server.
+ */
+export function resolveYutaiForShares(
+  item: Pick<
+    YutaiLookupItem,
+    | "annualValueJpy"
+    | "rightsMonths"
+    | "description"
+    | "minShares"
+    | "longTermCondition"
+    | "category"
+    | "tiers"
+    | "intro"
+    | "isAnnualMentioned"
+  >,
+  holdingShares?: number,
+): {
+  annualValueJpy: number;
+  rightsMonths: number[];
+  description: string;
+  minShares?: number;
+  longTermCondition?: string;
+} {
+  const rightsMonths = item.rightsMonths ?? [];
+  const tiers = item.tiers ?? [];
+
+  if (tiers.length === 0) {
+    return {
+      annualValueJpy: item.annualValueJpy ?? 0,
+      rightsMonths: [...rightsMonths],
+      description: item.description ?? "",
+      minShares: item.minShares,
+      longTermCondition: item.longTermCondition,
+    };
+  }
+
+  const matchedTier = selectYutaiTier(tiers, holdingShares);
+  const introPlain = item.intro ?? "";
+  const description = matchedTier
+    ? buildYutaiDescription({
+        introPlain,
+        matchedTier,
+        contentPlainText: introPlain ? undefined : item.description,
+        category: item.category,
+      })
+    : item.description ?? "";
+
+  const isAnnualMentioned = Boolean(item.isAnnualMentioned);
+  let annualValueJpy = 0;
+  if (matchedTier && typeof matchedTier.valueJpy === "number") {
+    annualValueJpy = annualizeYutaiValue(
+      matchedTier.valueJpy,
+      rightsMonths,
+      isAnnualMentioned,
+    );
+  } else if (matchedTier === tiers[0]) {
+    annualValueJpy = item.annualValueJpy ?? 0;
+  }
+
+  return {
+    annualValueJpy,
+    rightsMonths: [...rightsMonths],
+    description: description || item.description || "",
+    minShares: tiers[0]?.minShares ?? item.minShares,
+    longTermCondition: item.longTermCondition,
+  };
+}
+
 /**
  * Parses a Yahoo! Finance JP incentive page (`https://finance.yahoo.co.jp/quote/{code}.T/incentive`)
  * into structured shareholder benefit metadata while ignoring sidebar rankings.
@@ -254,7 +377,7 @@ export function parseYahooJpIncentiveHtml(
 ): ParsedYutaiInfo {
   const cleanCode = options.symbolCode?.trim().toUpperCase().replace(/\.T$/i, "");
   const sourceUrl = cleanCode
-    ? `https://finance.yahoo.co.jp/quote/${cleanCode}.T/incentive`
+    ? `https://finance.yahoo.co.jp/quote/${encodeURIComponent(`${cleanCode}.T`)}/incentive`
     : "";
 
   const empty: ParsedYutaiInfo = {
@@ -290,37 +413,17 @@ export function parseYahooJpIncentiveHtml(
     ?.trim() ?? "";
 
   // Match tier to holdingShares if provided, otherwise lowest tier
-  let matchedTier: YutaiTier | undefined;
-  if (tiers.length > 0) {
-    const shares = options.holdingShares;
-    if (typeof shares === "number" && Number.isFinite(shares) && shares >= tiers[0].minShares) {
-      for (const tier of tiers) {
-        if (tier.minShares <= shares) matchedTier = tier;
-      }
-    }
-    matchedTier = matchedTier ?? tiers[0];
-  }
+  const matchedTier = selectYutaiTier(tiers, options.holdingShares);
 
   const minShares = tiers[0]?.minShares ?? overview.unitShares;
 
   // Build concise description combining intro and matched tier summary
-  let description = "";
-  const introShort = truncateText(introPlain, 80);
-  if (introShort && matchedTier) {
-    const tierPart = truncateText(matchedTier.text, 50);
-    description = introShort.includes(tierPart)
-      ? introShort
-      : `${introShort}（${matchedTier.minShares.toLocaleString("ja-JP")}株以上: ${tierPart}）`;
-  } else if (introShort) {
-    description = introShort;
-  } else if (matchedTier) {
-    description = `${matchedTier.minShares.toLocaleString("ja-JP")}株以上: ${matchedTier.text}`;
-  } else if (contentPlainText) {
-    description = contentPlainText;
-  } else if (overview.category) {
-    description = overview.category;
-  }
-  description = truncateText(description, 120);
+  const description = buildYutaiDescription({
+    introPlain,
+    matchedTier,
+    contentPlainText,
+    category: overview.category,
+  });
 
   // Detect long-term holding conditions
   const ltMatch = contentPlainText.match(
@@ -334,10 +437,11 @@ export function parseYahooJpIncentiveHtml(
   const baseValue =
     matchedTier?.valueJpy ?? extractYenValueFromText(contentPlainText) ?? 0;
   const mentionsAnnualOrOnce = /年間|年1回|年１回/.test(contentPlainText);
-  const estimatedAnnualValueJpy =
-    baseValue > 0 && overview.rightsMonths.length >= 2 && !mentionsAnnualOrOnce
-      ? baseValue * overview.rightsMonths.length
-      : baseValue;
+  const estimatedAnnualValueJpy = annualizeYutaiValue(
+    baseValue,
+    overview.rightsMonths,
+    mentionsAnnualOrOnce,
+  );
 
   const hasBenefit =
     overview.rightsMonths.length > 0 ||
@@ -357,6 +461,8 @@ export function parseYahooJpIncentiveHtml(
     longTermCondition,
     category: overview.category,
     tiers,
+    intro: introPlain || undefined,
+    isAnnualMentioned: mentionsAnnualOrOnce,
     sourceUrl,
   };
 }

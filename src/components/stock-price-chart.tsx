@@ -16,7 +16,10 @@ import {
 } from "@/lib/chart-lines";
 import { resolveFundCode } from "@/lib/fund-nav";
 import { usePortfolio } from "@/lib/portfolio-context";
-import { buildAnchoredPriceSeries } from "@/lib/price-series";
+import {
+  buildAnchoredPriceSeries,
+  computeCoarsePriceLookback,
+} from "@/lib/price-series";
 import {
   adjustTradeForSplits,
   formatSplitRatioLabel,
@@ -285,8 +288,12 @@ export function StockPriceChart({
   const fetchSymbolParam = resolvedFetchSymbol ?? "";
   const shouldFetchLive =
     canFetchLive && (dataMode === "real" || preferLiveInSample);
-  const earliestKey = range === "all" ? earliestTradeDate : "";
-  const cacheKey = `${fetchSymbolParam}|${market}|${range}|${earliestKey}`;
+  const lookback = useMemo(
+    () => (range === "all" ? computeCoarsePriceLookback(earliestTradeDate) : null),
+    [range, earliestTradeDate],
+  );
+  const lookbackKey = range === "all" ? (lookback ?? "max") : "";
+  const cacheKey = `${fetchSymbolParam}|${market}|${range}|${lookbackKey}`;
   const requestKey = `${cacheKey}|${retryToken}`;
   const cachedLive =
     shouldFetchLive && retryToken === 0
@@ -302,8 +309,8 @@ export function StockPriceChart({
       market,
       range,
     });
-    if (range === "all" && earliestTradeDate) {
-      params.set("earliest", earliestTradeDate);
+    if (range === "all" && lookback) {
+      params.set("lookback", lookback);
     }
 
     fetch(`/api/price-history?${params.toString()}`, {
@@ -342,7 +349,7 @@ export function StockPriceChart({
     fetchSymbolParam,
     market,
     range,
-    earliestTradeDate,
+    lookback,
     cacheKey,
     requestKey,
   ]);

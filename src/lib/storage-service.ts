@@ -306,6 +306,32 @@ export function removeViewStateItem(fullKey: string): void {
   storage.removeItem(fullKey);
 }
 
+export function clearSyncMeta(): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(SYNC_META_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearAllViewStates(): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  const keys = listViewStateKeys();
+  for (const fullKey of keys) {
+    try {
+      storage.removeItem(fullKey);
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new Event(`${fullKey}:change`));
+      }
+    } catch {
+      // Ignore individual removal errors
+    }
+  }
+}
+
 export function subscribePortfolioStorage(listener: () => void): () => void {
   if (typeof window === "undefined") {
     return () => {};
@@ -339,6 +365,7 @@ export const storageService = {
   CURRENT_SCHEMA_VERSION,
   getSyncMeta,
   setSyncMeta,
+  clearSyncMeta,
   readPortfolioRaw,
   writePortfolioRaw,
   getSyncConfig,
@@ -347,6 +374,7 @@ export const storageService = {
   getViewStateItem,
   setViewStateItem,
   removeViewStateItem,
+  clearAllViewStates,
   subscribePortfolioStorage,
   subscribeLocalDataChange,
 };

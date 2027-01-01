@@ -29,6 +29,7 @@ import {
   resolveHoldingYieldDisplay,
   type YieldDisplayMode,
 } from "@/lib/yield-display";
+import { resolveYutaiForShares } from "@/lib/yutai-parser";
 import type {
   AccountType,
   Holding,
@@ -1066,19 +1067,19 @@ export function HoldingsView() {
 
   const handleAutoFillYutai = async () => {
     if (isAutoFillingYutai) return;
-    const byKey = new Map<string, { symbolKey: string; symbol: string; shares: number }>();
+    const byKey = new Map<string, { symbolKey: string; symbol: string }>();
+    const sharesByKey = new Map<string, number>();
     for (const h of holdings) {
       if (h.market !== "JP" || !h.symbol.trim()) continue;
       const key = getDividendSymbolKey(h);
-      const existing = byKey.get(key);
-      if (existing) {
-        existing.shares += h.quantity;
+      if (byKey.has(key)) {
+        sharesByKey.set(key, (sharesByKey.get(key) ?? 0) + h.quantity);
       } else {
         byKey.set(key, {
           symbolKey: key,
           symbol: h.symbol.trim().toUpperCase(),
-          shares: h.quantity,
         });
+        sharesByKey.set(key, h.quantity);
       }
     }
     const targets = Array.from(byKey.values());
@@ -1108,13 +1109,17 @@ export function HoldingsView() {
 
       for (const item of data.results) {
         if (item.status === "ok") {
+          const resolved = resolveYutaiForShares(
+            item,
+            sharesByKey.get(item.symbolKey),
+          );
           toMerge.push({
             symbolKey: item.symbolKey,
-            annualValueJpy: item.annualValueJpy ?? 0,
-            rightsMonths: item.rightsMonths ?? [],
-            description: item.description ?? "",
-            minShares: item.minShares,
-            longTermCondition: item.longTermCondition,
+            annualValueJpy: resolved.annualValueJpy,
+            rightsMonths: resolved.rightsMonths,
+            description: resolved.description,
+            minShares: resolved.minShares,
+            longTermCondition: resolved.longTermCondition,
             source: "auto",
             updatedAt: todayIso,
           });

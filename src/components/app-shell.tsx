@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { evaluateBackupReminder } from "@/lib/backup-reminder";
+import { MAX_BACKUP_FILE_BYTES } from "@/lib/backup-validation";
 import { useDriveSync } from "@/lib/drive-sync-context";
 import { formatDateTimeJP } from "@/lib/format";
 import { usePortfolio } from "@/lib/portfolio-context";
@@ -259,8 +260,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     clearAllData,
     resetDemoData,
   } = usePortfolio();
-  const { syncEnabled: driveSyncEnabled, status: driveSyncStatus } =
-    useDriveSync();
+  const {
+    syncEnabled: driveSyncEnabled,
+    status: driveSyncStatus,
+    disconnectSync,
+  } = useDriveSync();
 
   const driveBadge = !driveSyncEnabled
     ? null
@@ -344,6 +348,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const handleImportBackupFile = async (file: File) => {
     setBackupFeedback(null);
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      setBackupFeedback({
+        tone: "error",
+        text: "バックアップファイルサイズが10MBの上限を超えています。",
+      });
+      return;
+    }
     try {
       const text = await file.text();
       const result = importBackupJson(text);
@@ -372,7 +383,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const executeConfirmedAction = () => {
     if (confirmAction === "clear") {
-      clearAllData();
+      if (driveSyncEnabled) {
+        void disconnectSync();
+      }
+      clearAllData({ clearSnapshots: true });
       flashStatus("全クリア済");
     } else if (confirmAction === "reset") {
       resetDemoData();
@@ -1217,7 +1231,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   className="mt-1.5 text-xs leading-relaxed text-ink-secondary"
                 >
                   {confirmAction === "clear"
-                    ? "ブラウザ内に保存されている保有銘柄・売買記録・配当データ・メモ・インポート履歴がすべて削除されます。この操作は取り消せません。"
+                    ? "ブラウザ内に保存されている保有銘柄・売買記録・配当データ・メモ・表示設定・ローカル世代履歴（IndexedDB）がすべて削除されます（Googleドライブ同期が有効な場合はこの端末の連携も解除され、クラウド上のバックアップは保護されます）。この操作は取り消せません。"
                     : "現在のデータを上書きして、初期のデモ用サンプルデータに戻します。"}
                 </p>
                 {hasRealData && (

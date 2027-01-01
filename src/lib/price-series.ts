@@ -69,6 +69,26 @@ export function getRangeStartDate(
   return formatIsoDate(addDays(end, -daysBack));
 }
 
+export type PriceHistoryLookback = "5y" | "10y" | "max";
+
+export function computeCoarsePriceLookback(
+  earliestTradeDate: string | undefined,
+  nowMs = Date.now(),
+): PriceHistoryLookback {
+  const trimmed = earliestTradeDate?.trim() ?? "";
+  if (!trimmed || !/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return "max";
+  }
+  const earliest = parseIsoDate(trimmed);
+  const diffYears = (nowMs - earliest.getTime()) / (365.25 * 86_400_000);
+  if (!Number.isFinite(diffYears) || diffYears < 0) {
+    return "5y";
+  }
+  if (diffYears <= 5) return "5y";
+  if (diffYears <= 10) return "10y";
+  return "max";
+}
+
 export function filterPointsByRange(
   points: PricePoint[],
   range: PriceHistoryRange,

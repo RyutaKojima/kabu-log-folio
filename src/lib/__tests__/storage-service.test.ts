@@ -191,4 +191,52 @@ describe("storageService", () => {
 
     unsubscribe();
   });
+
+  it("clears sync metadata and all view state keys without touching sync config", () => {
+    const dispatchEvent = vi.fn();
+    const { store } = setupMockWindow({
+      [PORTFOLIO_STORAGE_KEY]: JSON.stringify({ dataMode: "real" }),
+      [SYNC_META_STORAGE_KEY]: JSON.stringify({
+        updatedAt: 1_700_000_000_000,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+      }),
+      [SYNC_CONFIG_STORAGE_KEY]: JSON.stringify({
+        syncEnabled: false,
+        lastSyncedAt: null,
+        driveFileId: null,
+      }),
+      [`${VIEW_STATE_STORAGE_PREFIX}holdings.sort`]: JSON.stringify("value"),
+      [`${VIEW_STATE_STORAGE_PREFIX}trades.page`]: JSON.stringify(2),
+    });
+    vi.stubGlobal("window", {
+      localStorage: {
+        get length() {
+          return store.size;
+        },
+        key(index: number) {
+          return Array.from(store.keys())[index] ?? null;
+        },
+        getItem(k: string) {
+          return store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          store.set(k, v);
+        },
+        removeItem(k: string) {
+          store.delete(k);
+        },
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent,
+    });
+
+    storageService.clearSyncMeta();
+    storageService.clearAllViewStates();
+
+    expect(store.has(SYNC_META_STORAGE_KEY)).toBe(false);
+    expect(storageService.listViewStateKeys()).toEqual([]);
+    expect(store.has(SYNC_CONFIG_STORAGE_KEY)).toBe(true);
+    expect(dispatchEvent).toHaveBeenCalledTimes(2);
+  });
 });

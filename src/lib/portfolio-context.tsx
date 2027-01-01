@@ -29,8 +29,18 @@ import {
   INITIAL_TRADES,
   INITIAL_WATCHLIST,
 } from "./mock-data";
+import {
+  MAX_BACKUP_FILE_BYTES,
+  getOwnRecordValue,
+  isSafeRecordKey,
+  isValidDividendRecord,
+  isValidHoldingRecord,
+  isValidTradeRecord,
+  validateAndSanitizeBackupPayload,
+} from "./backup-validation";
 import { resolveFundCode } from "./fund-nav";
 import {
+  clearAllGenerationSnapshots,
   deleteGenerationSnapshot,
   saveGenerationSnapshot,
 } from "./snapshot-db";
@@ -277,6 +287,17 @@ function createUndoSnapshot(
   };
 }
 
+function sanitizeDictionaryKeys<T>(
+  raw: Record<string, T>,
+): Record<string, T> {
+  const clean: Record<string, T> = {};
+  for (const key of Object.keys(raw)) {
+    if (!isSafeRecordKey(key)) continue;
+    clean[key] = raw[key];
+  }
+  return clean;
+}
+
 function readClientState(): PortfolioState {
   if (cachedClientState !== null) return cachedClientState;
   if (typeof window === "undefined") return DEFAULT_STATE;
@@ -289,9 +310,11 @@ function readClientState(): PortfolioState {
     }
     const parsed = JSON.parse(raw) as Partial<PortfolioState>;
     const holdings = Array.isArray(parsed.holdings)
-      ? parsed.holdings
+      ? parsed.holdings.filter(isValidHoldingRecord)
       : INITIAL_HOLDINGS;
-    const trades = Array.isArray(parsed.trades) ? parsed.trades : INITIAL_TRADES;
+    const trades = Array.isArray(parsed.trades)
+      ? parsed.trades.filter(isValidTradeRecord)
+      : INITIAL_TRADES;
     const importHistory = Array.isArray(parsed.importHistory)
       ? parsed.importHistory
       : INITIAL_IMPORT_HISTORY;
@@ -305,7 +328,7 @@ function readClientState(): PortfolioState {
           : "real";
 
     const dividends = Array.isArray(parsed.dividends)
-      ? parsed.dividends
+      ? parsed.dividends.filter(isValidDividendRecord)
       : dataMode === "sample"
         ? INITIAL_DIVIDENDS
         : [];
@@ -314,7 +337,7 @@ function readClientState(): PortfolioState {
       parsed.dividendForecasts &&
       typeof parsed.dividendForecasts === "object" &&
       !Array.isArray(parsed.dividendForecasts)
-        ? parsed.dividendForecasts
+        ? sanitizeDictionaryKeys(parsed.dividendForecasts)
         : dataMode === "sample"
           ? INITIAL_DIVIDEND_FORECASTS
           : {};
@@ -323,7 +346,7 @@ function readClientState(): PortfolioState {
       parsed.symbolNotes &&
       typeof parsed.symbolNotes === "object" &&
       !Array.isArray(parsed.symbolNotes)
-        ? parsed.symbolNotes
+        ? sanitizeDictionaryKeys(parsed.symbolNotes)
         : dataMode === "sample"
           ? INITIAL_SYMBOL_NOTES
           : {};
@@ -332,7 +355,7 @@ function readClientState(): PortfolioState {
       parsed.shareholderBenefits &&
       typeof parsed.shareholderBenefits === "object" &&
       !Array.isArray(parsed.shareholderBenefits)
-        ? parsed.shareholderBenefits
+        ? sanitizeDictionaryKeys(parsed.shareholderBenefits)
         : dataMode === "sample"
           ? INITIAL_SHAREHOLDER_BENEFITS
           : {};
@@ -341,14 +364,14 @@ function readClientState(): PortfolioState {
       parsed.stockSplits &&
       typeof parsed.stockSplits === "object" &&
       !Array.isArray(parsed.stockSplits)
-        ? parsed.stockSplits
+        ? sanitizeDictionaryKeys(parsed.stockSplits)
         : {};
 
     const symbolEvents =
       parsed.symbolEvents &&
       typeof parsed.symbolEvents === "object" &&
       !Array.isArray(parsed.symbolEvents)
-        ? parsed.symbolEvents
+        ? sanitizeDictionaryKeys(parsed.symbolEvents)
         : {};
 
     const watchlist = Array.isArray(parsed.watchlist)
@@ -592,7 +615,7 @@ interface PortfolioContextValue extends PortfolioState {
     snapshot: LocalGenerationSnapshot,
   ) => BackupImportResult;
   removeGenerationSnapshot: (id: string) => Promise<void>;
-  clearAllData: () => void;
+  clearAllData: (options?: { clearSnapshots?: boolean }) => void;
   resetDemoData: () => void;
 }
 
@@ -993,6 +1016,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertSymbolNote = useCallback((note: SymbolNote) => {
+    if (!isSafeRecordKey(note.symbolKey)) return;
     const current = readClientState();
     const hasContent =
       Boolean(note.thesis?.trim()) ||
@@ -1014,6 +1038,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const deleteSymbolNote = useCallback((symbolKey: string) => {
+    if (!isSafeRecordKey(symbolKey)) return;
     const current = readClientState();
     const nextNotes = { ...current.symbolNotes };
     delete nextNotes[symbolKey];
@@ -1024,6 +1049,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertShareholderBenefit = useCallback((benefit: ShareholderBenefit) => {
+    if (!isSafeRecordKey(benefit.symbolKey)) return;
     const current = readClientState();
     const hasContent =
       Boolean(benefit.description.trim()) ||
@@ -1054,7 +1080,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       let skippedManualCount = 0;
 
       for (const benefit of benefits) {
-        const existing = next[benefit.symbolKey];
+        if (!isSafeRecordKey(benefit.symbolKey)) continue;
+        const existing = getOwnRecordValue(next, benefit.symbolKey);
         if (existing && !overwriteManual && existing.source !== "auto") {
           skippedManualCount += 1;
           continue;
@@ -1077,6 +1104,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteShareholderBenefit = useCallback((symbolKey: string) => {
+    if (!isSafeRecordKey(symbolKey)) return;
     const current = readClientState();
     const next = { ...current.shareholderBenefits };
     delete next[symbolKey];
@@ -1085,8 +1113,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const addStockSplit = useCallback(
     (symbolKey: string, split: StockSplitEvent) => {
+      if (!isSafeRecordKey(symbolKey)) return;
       const current = readClientState();
-      const existing = current.stockSplits[symbolKey] ?? [];
+      const existing = getOwnRecordValue(current.stockSplits, symbolKey) ?? [];
       const nextList = [
         ...existing.filter((s) => s.id !== split.id && s.date !== split.date),
         split,
@@ -1103,8 +1132,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteStockSplit = useCallback((symbolKey: string, splitId: string) => {
+    if (!isSafeRecordKey(symbolKey)) return;
     const current = readClientState();
-    const existing = current.stockSplits[symbolKey] ?? [];
+    const existing = getOwnRecordValue(current.stockSplits, symbolKey) ?? [];
     const nextList = existing.filter((s) => s.id !== splitId);
     const nextMap = { ...current.stockSplits };
     if (nextList.length > 0) {
@@ -1116,6 +1146,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertSymbolEvent = useCallback((ev: SymbolEventOverride) => {
+    if (!isSafeRecordKey(ev.symbolKey)) return;
     const current = readClientState();
     const hasContent =
       Boolean(ev.nextEarningsDate?.trim()) ||
@@ -1136,6 +1167,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const deleteSymbolEvent = useCallback((symbolKey: string) => {
+    if (!isSafeRecordKey(symbolKey)) return;
     const current = readClientState();
     const next = { ...current.symbolEvents };
     delete next[symbolKey];
@@ -1383,6 +1415,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const upsertDividendForecast = useCallback((forecast: DividendForecast) => {
+    if (!isSafeRecordKey(forecast.symbol)) return;
     const current = readClientState();
     writeClientState({
       ...current,
@@ -1404,7 +1437,8 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       let skippedManualCount = 0;
 
       for (const incoming of forecasts) {
-        const existing = nextForecasts[incoming.symbol];
+        if (!isSafeRecordKey(incoming.symbol)) continue;
+        const existing = getOwnRecordValue(nextForecasts, incoming.symbol);
         const isManual =
           existing &&
           (existing.source === "manual" ||
@@ -1430,6 +1464,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   );
 
   const deleteDividendForecast = useCallback((symbolKey: string) => {
+    if (!isSafeRecordKey(symbolKey)) return;
     const current = readClientState();
     const nextForecasts = { ...current.dividendForecasts };
     delete nextForecasts[symbolKey];
@@ -1449,71 +1484,30 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
         writeOptions?: WritePortfolioOptions;
       },
     ): BackupImportResult => {
-      const body = payload.data;
-      if (
-        !body ||
-        !Array.isArray(body.holdings) ||
-        !Array.isArray(body.trades) ||
-        !Array.isArray(body.dividends)
-      ) {
+      const validated = validateAndSanitizeBackupPayload(payload);
+      if (!validated.ok) {
         return {
           ok: false,
-          error:
-            "バックアップ内の holdings / trades / dividends が不正な形式です。",
+          error: validated.error,
         };
       }
+      const body = validated.payload.data;
 
       const current = readClientState();
       recordAutoGeneration(reasonBeforeRestore, current);
 
-      const nextHoldings = body.holdings as Holding[];
-      const nextTrades = body.trades as Trade[];
-      const nextDividends = body.dividends as DividendRecord[];
-      const nextForecasts =
-        body.dividendForecasts &&
-        typeof body.dividendForecasts === "object" &&
-        !Array.isArray(body.dividendForecasts)
-          ? (body.dividendForecasts as Record<string, DividendForecast>)
-          : {};
-      const nextNotes =
-        body.symbolNotes &&
-        typeof body.symbolNotes === "object" &&
-        !Array.isArray(body.symbolNotes)
-          ? (body.symbolNotes as Record<string, SymbolNote>)
-          : {};
-      const nextBenefits =
-        body.shareholderBenefits &&
-        typeof body.shareholderBenefits === "object" &&
-        !Array.isArray(body.shareholderBenefits)
-          ? (body.shareholderBenefits as Record<string, ShareholderBenefit>)
-          : {};
-      const nextSplits =
-        body.stockSplits &&
-        typeof body.stockSplits === "object" &&
-        !Array.isArray(body.stockSplits)
-          ? (body.stockSplits as Record<string, StockSplitEvent[]>)
-          : {};
-      const nextEvents =
-        body.symbolEvents &&
-        typeof body.symbolEvents === "object" &&
-        !Array.isArray(body.symbolEvents)
-          ? (body.symbolEvents as Record<string, SymbolEventOverride>)
-          : {};
-      const nextWatchlist = Array.isArray(body.watchlist)
-        ? (body.watchlist as WatchlistItem[])
-        : [];
-      const nextSnapshots = Array.isArray(body.dailySnapshots)
-        ? (body.dailySnapshots as PortfolioSnapshotPoint[])
-        : [];
-      const nextNisaConfig: NisaQuotaConfig =
-        body.nisaConfig &&
-        typeof body.nisaConfig === "object" &&
-        !Array.isArray(body.nisaConfig)
-          ? body.nisaConfig
-          : {};
-      const nextHistory = Array.isArray(body.importHistory)
-        ? (body.importHistory as ImportHistoryItem[])
-        : [];
+      const nextHoldings = body.holdings;
+      const nextTrades = body.trades;
+      const nextDividends = body.dividends;
+      const nextForecasts = body.dividendForecasts;
+      const nextNotes = body.symbolNotes;
+      const nextBenefits = body.shareholderBenefits ?? {};
+      const nextSplits = body.stockSplits ?? {};
+      const nextEvents = body.symbolEvents ?? {};
+      const nextWatchlist = body.watchlist ?? [];
+      const nextSnapshots = body.dailySnapshots ?? [];
+      const nextNisaConfig: NisaQuotaConfig = body.nisaConfig ?? {};
+      const nextHistory = body.importHistory;
       const nextRate =
         typeof body.usdJpyRate === "number" &&
         Number.isFinite(body.usdJpyRate) &&
@@ -1543,11 +1537,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       let nextColorMode = current.colorMode;
       let nextPrivacyMode = current.privacyMode;
       let nextDividendIncludeFunds = current.dividendIncludeFunds;
-      if (
-        body.settings &&
-        typeof body.settings === "object" &&
-        !Array.isArray(body.settings)
-      ) {
+      if (body.settings) {
         if (
           body.settings.themeMode === "system" ||
           body.settings.themeMode === "light" ||
@@ -1575,15 +1565,11 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
       }
 
       let viewStateCount = 0;
-      if (
-        body.viewState &&
-        typeof body.viewState === "object" &&
-        !Array.isArray(body.viewState)
-      ) {
-        viewStateCount = restoreAllViewStates(
-          body.viewState as Record<string, unknown>,
-          { replace: true, source: options?.writeOptions?.source },
-        );
+      if (body.viewState) {
+        viewStateCount = restoreAllViewStates(body.viewState, {
+          replace: true,
+          source: options?.writeOptions?.source,
+        });
       }
 
       const backupMetaPatch = options?.markAsBackedUp
@@ -1655,22 +1641,29 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const importBackupJson = useCallback(
     (rawJson: string): BackupImportResult => {
+      if (rawJson.length > MAX_BACKUP_FILE_BYTES) {
+        return {
+          ok: false,
+          error: "バックアップファイルサイズが10MBの上限を超えています。",
+        };
+      }
       try {
-        const parsed = JSON.parse(rawJson) as Partial<PortfolioBackupPayload>;
-        if (
-          !parsed ||
-          parsed.app !== "kabu-log-folio" ||
-          !parsed.data ||
-          typeof parsed.data !== "object"
-        ) {
+        if (new TextEncoder().encode(rawJson).byteLength > MAX_BACKUP_FILE_BYTES) {
           return {
             ok: false,
-            error:
-              "Kabu Log Folio のバックアップJSON形式ではありません（version / app / data が見つかりません）。",
+            error: "バックアップファイルサイズが10MBの上限を超えています。",
+          };
+        }
+        const parsed = JSON.parse(rawJson) as unknown;
+        const validated = validateAndSanitizeBackupPayload(parsed);
+        if (!validated.ok) {
+          return {
+            ok: false,
+            error: validated.error,
           };
         }
         return applyPayloadToState(
-          parsed as PortfolioBackupPayload,
+          validated.payload,
           "JSONバックアップ復元前",
           { markAsBackedUp: true },
         );
@@ -1745,36 +1738,47 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     emitSnapshotChange();
   }, []);
 
-  const clearAllData = useCallback(() => {
-    const current = readClientState();
-    recordAutoGeneration("全データクリア前", current);
-    writeClientState({
-      holdings: [],
-      trades: [],
-      dividends: [],
-      dividendForecasts: {},
-      symbolNotes: {},
-      shareholderBenefits: {},
-      stockSplits: {},
-      symbolEvents: {},
-      watchlist: [],
-      dailySnapshots: [],
-      nisaConfig: {},
-      importHistory: [],
-      lastImportUndo: null,
-      usdJpyRate: current.usdJpyRate,
-      usdJpyPrevClose: null,
-      lastQuotesUpdatedAt: null,
-      lastJsonBackupAt: current.lastJsonBackupAt,
-      backupReminderDismissedAt: current.backupReminderDismissedAt,
-      ...CLEAR_BACKUP_DIRTY,
-      privacyMode: current.privacyMode,
-      themeMode: current.themeMode,
-      colorMode: current.colorMode,
-      dataMode: "empty",
-      dividendIncludeFunds: current.dividendIncludeFunds,
-    });
-  }, []);
+  const clearAllData = useCallback(
+    (options?: { clearSnapshots?: boolean }) => {
+      const current = readClientState();
+      const shouldClearSnapshots = options?.clearSnapshots !== false;
+      writeClientState(
+        {
+          holdings: [],
+          trades: [],
+          dividends: [],
+          dividendForecasts: {},
+          symbolNotes: {},
+          shareholderBenefits: {},
+          stockSplits: {},
+          symbolEvents: {},
+          watchlist: [],
+          dailySnapshots: [],
+          nisaConfig: {},
+          importHistory: [],
+          lastImportUndo: null,
+          usdJpyRate: current.usdJpyRate,
+          usdJpyPrevClose: null,
+          lastQuotesUpdatedAt: null,
+          lastJsonBackupAt: current.lastJsonBackupAt,
+          backupReminderDismissedAt: current.backupReminderDismissedAt,
+          ...CLEAR_BACKUP_DIRTY,
+          privacyMode: current.privacyMode,
+          themeMode: current.themeMode,
+          colorMode: current.colorMode,
+          dataMode: "empty",
+          dividendIncludeFunds: current.dividendIncludeFunds,
+        },
+        { touchUpdatedAt: false },
+      );
+      if (shouldClearSnapshots) {
+        storageService.clearAllViewStates();
+        storageService.clearSyncMeta();
+        void clearAllGenerationSnapshots().then(() => emitSnapshotChange());
+      }
+    },
+    [],
+  );
 
   const resetDemoData = useCallback(() => {
     const current = readClientState();
