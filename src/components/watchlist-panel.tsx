@@ -222,11 +222,8 @@ export function WatchlistPanel({
     setDetailConfirmDelete(false);
   }, []);
 
+  useBodyScrollLock(selectedWatchlistId !== null, closeDetail);
   useBodyScrollLock(modalOpen, closeModal);
-  useBodyScrollLock(
-    selectedWatchlistId !== null && !modalOpen,
-    closeDetail,
-  );
 
   const {
     scrollRef: detailScrollRef,

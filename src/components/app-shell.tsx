@@ -288,22 +288,21 @@ export function AppShell({ children }: { children: ReactNode }) {
   } | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
 
-  const closeOverlay = useCallback(() => {
-    if (confirmAction) {
-      setConfirmAction(null);
-      return;
-    }
-    if (backupModalOpen) {
-      setBackupModalOpen(false);
-      return;
-    }
+  const closeMobileSettings = useCallback(() => {
     setMobileSettingsOpen(false);
-  }, [confirmAction, backupModalOpen]);
+  }, []);
 
-  useBodyScrollLock(
-    mobileSettingsOpen || backupModalOpen || confirmAction !== null,
-    closeOverlay,
-  );
+  const closeBackupModal = useCallback(() => {
+    setBackupModalOpen(false);
+  }, []);
+
+  const closeConfirmAction = useCallback(() => {
+    setConfirmAction(null);
+  }, []);
+
+  useBodyScrollLock(mobileSettingsOpen, closeMobileSettings);
+  useBodyScrollLock(backupModalOpen, closeBackupModal);
+  useBodyScrollLock(confirmAction !== null, closeConfirmAction);
 
   const flashStatus = (msg: string) => {
     setStatusFeedback(msg);

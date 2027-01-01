@@ -269,7 +269,11 @@ export function HoldingsView() {
     setHoldingFormError(null);
   }, []);
 
-  useBodyScrollLock(selectedRowKey !== null && !holdingModalOpen, closeDetail);
+  const closeCompareModal = useCallback(() => {
+    setCompareModalOpen(false);
+  }, []);
+
+  useBodyScrollLock(selectedRowKey !== null, closeDetail);
   useBodyScrollLock(holdingModalOpen, closeHoldingModal);
 
   const {
@@ -3117,7 +3121,7 @@ export function HoldingsView() {
         onAddKey={toggleCompareKey}
         onRemoveKey={toggleCompareKey}
         onClearKeys={() => setCompareKeys([])}
-        onClose={() => setCompareModalOpen(false)}
+        onClose={closeCompareModal}
       />
     </div>
   );

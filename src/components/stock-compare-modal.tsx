@@ -1052,7 +1052,6 @@ export function StockCompareModal({
                       <td key={c.symbolKey} className="px-3 py-2.5">
                         <Link
                           href={`/charts?symbol=${encodeURIComponent(c.symbolKey)}`}
-                          onClick={onClose}
                           className="font-semibold text-brand hover:underline"
                         >
                           チャートを開く →
