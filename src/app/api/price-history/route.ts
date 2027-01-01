@@ -1,6 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  readResponseJsonWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import { isValidJpFundCode } from "@/lib/fund-nav";
 import { fetchFundNavHistory } from "@/lib/fund-nav-server";
+import type { PriceHistoryLookback } from "@/lib/price-series";
 import type {
   Currency,
   Market,
@@ -9,6 +17,8 @@ import type {
   PricePoint,
   StockSplitEvent,
 } from "@/lib/types";
+
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
 
 const RANGE_MAP: Record<
   Exclude<PriceHistoryRange, "all">,
@@ -19,26 +29,6 @@ const RANGE_MAP: Record<
   "1y": { yfRange: "1y", yfInterval: "1d" },
   "3y": { yfRange: "3y", yfInterval: "1wk" },
 };
-
-function parseIsoToUnixSeconds(iso: string | null): number | null {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-  const [y, m, d] = iso.split("-").map(Number);
-  const ts = Date.UTC(y, m - 1, d);
-  if (!Number.isFinite(ts)) return null;
-  return Math.floor(ts / 1000);
-}
-
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  // US tickers: BRK.B -> BRK-B
-  return clean.replace(/\./g, "-");
-}
 
 function formatUtcDate(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -84,11 +74,22 @@ interface YahooChartJson {
 }
 
 export async function GET(request: NextRequest) {
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "price-history:get",
+    maxRequests: 90,
+  });
+  if (guardResponse) return guardResponse;
+
   const { searchParams } = new URL(request.url);
-  const symbol = (searchParams.get("symbol") ?? "").trim();
-  const marketParam = (searchParams.get("market") ?? "JP").toUpperCase();
-  const rangeParam = (searchParams.get("range") ?? "1y").toLowerCase();
-  const earliestParam = (searchParams.get("earliest") ?? "").trim();
+  const symbol = asTrimmedString(searchParams.get("symbol"), 32);
+  const marketParam =
+    asTrimmedString(searchParams.get("market"), 16).toUpperCase() || "JP";
+  const rangeParam =
+    asTrimmedString(searchParams.get("range"), 16).toLowerCase() || "1y";
+  const lookbackParam = asTrimmedString(
+    searchParams.get("lookback"),
+    16,
+  ).toLowerCase();
 
   const market: Market =
     marketParam === "US" || marketParam === "FUND" ? marketParam : "JP";
@@ -100,11 +101,15 @@ export async function GET(request: NextRequest) {
     rangeParam === "all"
       ? rangeParam
       : "1y";
+  const lookback: PriceHistoryLookback =
+    lookbackParam === "5y" || lookbackParam === "10y" || lookbackParam === "max"
+      ? lookbackParam
+      : "max";
 
   if (!symbol) {
     return NextResponse.json(
       { error: "銘柄コードを指定してください。" },
-      { status: 400 },
+      { status: 400, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 
@@ -116,20 +121,20 @@ export async function GET(request: NextRequest) {
           error:
             "投資信託の基準価額推移には8桁の投信協会コードが必要です。",
         },
-        { status: 400 },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } },
       );
     }
     const points = await fetchFundNavHistory(
       fundCode,
       range,
-      earliestParam || undefined,
+      range === "all" ? lookback : undefined,
     );
     if (points.length < 2) {
       return NextResponse.json(
         {
           error: `投資信託 ${fundCode} の基準価額推移を取得できませんでした。`,
         },
-        { status: 404 },
+        { status: 404, headers: { "Cache-Control": "private, no-store" } },
       );
     }
     const payload: PriceHistoryResponse = {
@@ -148,27 +153,24 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const yahooTicker = toYahooTicker(symbol, market);
+  const yahooTicker = toValidatedYahooTicker(symbol, market);
   if (!yahooTicker) {
     return NextResponse.json(
       { error: "無効な銘柄コードです。" },
-      { status: 400 },
+      { status: 400, headers: { "Cache-Control": "private, no-store" } },
     );
   }
 
   let url: string;
   if (range === "all") {
-    const earliestSec = parseIsoToUnixSeconds(earliestParam);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const fiveYearsAgoSec = nowSec - 5 * 365 * 86400;
-    if (earliestSec && earliestSec < nowSec - 30 * 86400) {
-      // Cover at least 5 years or 60 days prior to the earliest trade (whichever is earlier)
-      const period1 = Math.max(0, Math.min(fiveYearsAgoSec, earliestSec - 60 * 86400));
-      const spanYears = (nowSec - period1) / (365 * 86400);
-      const interval = spanYears > 10 ? "1mo" : "1wk";
+    if (lookback === "5y") {
       url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         yahooTicker,
-      )}?period1=${period1}&period2=${nowSec}&interval=${interval}&includePrePost=false&events=split`;
+      )}?range=5y&interval=1wk&includePrePost=false&events=split`;
+    } else if (lookback === "10y") {
+      url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+        yahooTicker,
+      )}?range=10y&interval=1wk&includePrePost=false&events=split`;
     } else {
       url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         yahooTicker,
@@ -182,28 +184,27 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-
-    const upstream = await fetch(url, {
-      signal: controller.signal,
+    const upstream = await safeUpstreamFetch(url, {
+      timeoutMs: 6500,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "application/json",
       },
-      next: { revalidate: 300 },
+      revalidate: 300,
     });
-    clearTimeout(timer);
 
     if (!upstream.ok) {
       return NextResponse.json(
         { error: `市場データの取得に失敗しました (HTTP ${upstream.status})` },
-        { status: 502 },
+        { status: 502, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
-    const json = (await upstream.json()) as YahooChartJson;
+    const json = await readResponseJsonWithLimit<YahooChartJson>(
+      upstream,
+      MAX_UPSTREAM_JSON_BYTES,
+    );
     const result = json.chart?.result?.[0];
     const timestamps = result?.timestamp;
     const quote = result?.indicators?.quote?.[0];
@@ -211,7 +212,7 @@ export async function GET(request: NextRequest) {
     if (!result || !timestamps || !quote?.close || timestamps.length === 0) {
       return NextResponse.json(
         { error: `銘柄 ${yahooTicker} の価格推移が見つかりませんでした。` },
-        { status: 404 },
+        { status: 404, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
@@ -256,7 +257,7 @@ export async function GET(request: NextRequest) {
     if (points.length < 2) {
       return NextResponse.json(
         { error: "十分な価格データポイントを取得できませんでした。" },
-        { status: 404 },
+        { status: 404, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
@@ -320,6 +321,9 @@ export async function GET(request: NextRequest) {
       err instanceof Error && err.name === "AbortError"
         ? "市場データの取得がタイムアウトしました。"
         : "市場データAPIに接続できませんでした。";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return NextResponse.json(
+      { error: message },
+      { status: 502, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 }

@@ -1,3 +1,4 @@
+import { getOwnRecordValue } from "./backup-validation";
 import { formatDateJP } from "./format";
 import type { AutoDividendInfoItem, DividendForecast, Market } from "./types";
 
@@ -143,7 +144,7 @@ export function selectAutoFetchTargets(
     const key = target.symbol.trim().toUpperCase();
     if (!key || attemptedSymbols.has(key)) continue;
 
-    const existing = forecasts[key];
+    const existing = getOwnRecordValue(forecasts, key);
     if (!existing) {
       targetsToFetch.push(target);
       missingCount += 1;

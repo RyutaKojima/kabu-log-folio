@@ -13,6 +13,7 @@ import {
   formatJpy,
   formatQuantity,
 } from "@/lib/format";
+import { MAX_BACKUP_FILE_BYTES } from "@/lib/backup-validation";
 import { usePortfolio } from "@/lib/portfolio-context";
 import { usePersistentState } from "@/lib/use-persistent-state";
 import {
@@ -533,7 +534,7 @@ export function ImportView() {
           <button
             type="button"
             id="import-clear-sample-btn"
-            onClick={clearAllData}
+            onClick={() => clearAllData({ clearSnapshots: false })}
             className="inline-flex shrink-0 items-center justify-center self-start whitespace-nowrap rounded-lg border border-hairline bg-card px-3.5 py-2 text-xs font-semibold text-ink-secondary shadow-2xs transition-colors hover:border-border-strong hover:bg-subtle hover:text-ink sm:self-auto"
           >
             サンプルを消して空から始める
@@ -1560,24 +1561,39 @@ export function ImportView() {
                 const file = e.target.files?.[0];
                 e.currentTarget.value = "";
                 if (!file) return;
-                void file.text().then((text) => {
-                  const res = importBackupJson(text);
-                  if (res.ok) {
-                    const extras: string[] = [];
-                    if (res.counts.restoredSettings) extras.push("設定含む");
-                    if (res.counts.viewStateCount > 0) {
-                      extras.push(`表示設定 ${res.counts.viewStateCount}件`);
+                if (file.size > MAX_BACKUP_FILE_BYTES) {
+                  setBackupNotice({
+                    tone: "error",
+                    text: "バックアップファイルサイズが10MBの上限を超えています。",
+                  });
+                  return;
+                }
+                void file
+                  .text()
+                  .then((text) => {
+                    const res = importBackupJson(text);
+                    if (res.ok) {
+                      const extras: string[] = [];
+                      if (res.counts.restoredSettings) extras.push("設定含む");
+                      if (res.counts.viewStateCount > 0) {
+                        extras.push(`表示設定 ${res.counts.viewStateCount}件`);
+                      }
+                      const suffix =
+                        extras.length > 0 ? `・${extras.join("・")}` : "";
+                      setBackupNotice({
+                        tone: "ok",
+                        text: `復元しました（保有 ${res.counts.holdings}件・ウォッチ ${res.counts.watchlist}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件${suffix}）。`,
+                      });
+                    } else {
+                      setBackupNotice({ tone: "error", text: res.error });
                     }
-                    const suffix =
-                      extras.length > 0 ? `・${extras.join("・")}` : "";
+                  })
+                  .catch(() => {
                     setBackupNotice({
-                      tone: "ok",
-                      text: `復元しました（保有 ${res.counts.holdings}件・ウォッチ ${res.counts.watchlist}件・売買 ${res.counts.trades}件・配当 ${res.counts.dividends}件・ノート ${res.counts.symbolNotes}件${suffix}）。`,
+                      tone: "error",
+                      text: "ファイルの読み込みに失敗しました。",
                     });
-                  } else {
-                    setBackupNotice({ tone: "error", text: res.error });
-                  }
-                });
+                  });
               }}
             />
             <button

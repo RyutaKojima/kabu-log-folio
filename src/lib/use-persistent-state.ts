@@ -10,6 +10,10 @@ import {
 } from "react";
 
 import {
+  sanitizeViewStates,
+  stripForbiddenKeysDeep,
+} from "./backup-validation";
+import {
   VIEW_STATE_STORAGE_PREFIX,
   getViewStateItem,
   listViewStateKeys,
@@ -21,6 +25,50 @@ export { VIEW_STATE_STORAGE_PREFIX };
 
 function serialize(value: unknown): string {
   return JSON.stringify(value) ?? "null";
+}
+
+function isPlainObjectValue(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function matchesInitialShape(parsed: unknown, fallback: unknown): boolean {
+  if (fallback === null) {
+    return (
+      parsed === null ||
+      typeof parsed === "string" ||
+      typeof parsed === "boolean" ||
+      (typeof parsed === "number" && Number.isFinite(parsed))
+    );
+  }
+  if (typeof fallback === "string") {
+    return typeof parsed === "string";
+  }
+  if (typeof fallback === "boolean") {
+    return typeof parsed === "boolean";
+  }
+  if (typeof fallback === "number") {
+    return typeof parsed === "number" && Number.isFinite(parsed);
+  }
+  if (Array.isArray(fallback)) {
+    return Array.isArray(parsed);
+  }
+  if (isPlainObjectValue(fallback)) {
+    return isPlainObjectValue(parsed);
+  }
+  return true;
+}
+
+function parseWithFallback<T>(snapshot: string, fallbackSnapshot: string): T {
+  const fallbackValue = JSON.parse(fallbackSnapshot) as T;
+  const parsed = JSON.parse(snapshot) as unknown;
+  if (!matchesInitialShape(parsed, fallbackValue)) {
+    return fallbackValue;
+  }
+  return stripForbiddenKeysDeep(parsed) as T;
 }
 
 export function readAllViewStates(): Record<string, unknown> {
@@ -57,11 +105,11 @@ export function restoreAllViewStates(
   if (typeof window === "undefined") return 0;
   const replace = options.replace !== false;
   const source = options.source ?? "local";
+  const sanitized = sanitizeViewStates(viewStates);
   const incomingKeys = new Set<string>();
   const validEntries: Array<[string, unknown]> = [];
 
-  for (const [shortKey, val] of Object.entries(viewStates)) {
-    if (!shortKey || shortKey.length > 120) continue;
+  for (const [shortKey, val] of Object.entries(sanitized)) {
     incomingKeys.add(`${VIEW_STATE_STORAGE_PREFIX}${shortKey}`);
     validEntries.push([shortKey, val]);
   }
@@ -139,7 +187,7 @@ export function usePersistentState<T>(
 
   const value = useMemo(() => {
     try {
-      return JSON.parse(snapshot) as T;
+      return parseWithFallback<T>(snapshot, fallbackSnapshot);
     } catch (error) {
       console.error(`Failed to parse saved view state for "${key}".`, error);
       return JSON.parse(fallbackSnapshot) as T;
@@ -150,7 +198,7 @@ export function usePersistentState<T>(
     (nextValue) => {
       const currentValue = (() => {
         try {
-          return JSON.parse(getSnapshot()) as T;
+          return parseWithFallback<T>(getSnapshot(), fallbackSnapshot);
         } catch (error) {
           console.error(`Failed to parse saved view state for "${key}".`, error);
           return JSON.parse(fallbackSnapshot) as T;

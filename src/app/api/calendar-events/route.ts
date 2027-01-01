@@ -1,4 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseJsonWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import type {
   CalendarEventApiItem,
   CalendarEventsApiResponse,
@@ -7,17 +16,8 @@ import type {
 
 const UA =
   "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)";
-
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  return clean.replace(/\./g, "-");
-}
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 function formatUtcDate(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -76,19 +76,16 @@ function inferNextExDividendFromHistory(
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5500): Promise<T | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(url, {
+      timeoutMs,
       headers: {
         "User-Agent": UA,
         Accept: "application/json",
       },
-      next: { revalidate: 1800 },
+      revalidate: 1800,
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
-    return (await res.json()) as T;
+    return await readResponseJsonWithLimit<T>(res, MAX_UPSTREAM_JSON_BYTES);
   } catch {
     return null;
   }
@@ -121,7 +118,7 @@ async function fetchSingleCalendarEvent(
   item: { symbolKey: string; symbol: string; market: Market },
   todayIso: string,
 ): Promise<CalendarEventApiItem> {
-  const yahooTicker = toYahooTicker(item.symbol, item.market);
+  const yahooTicker = toValidatedYahooTicker(item.symbol, item.market);
   if (!yahooTicker) {
     return {
       symbolKey: item.symbolKey,
@@ -202,32 +199,35 @@ async function fetchSingleCalendarEvent(
   };
 }
 
-interface RequestBody {
-  items?: Array<{ symbolKey?: string; symbol?: string; market?: string }>;
-}
-
 export async function POST(request: NextRequest) {
-  let body: RequestBody;
-  try {
-    body = (await request.json()) as RequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "calendar-events:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rawItems = Array.isArray(body.items)
+    ? body.items.slice(0, MAX_RAW_ITEMS)
+    : [];
   const targets: Array<{ symbolKey: string; symbol: string; market: Market }> =
     [];
   const seen = new Set<string>();
 
   for (const raw of rawItems) {
-    const symbolKey = (raw.symbolKey ?? "").trim();
-    const symbol = (raw.symbol ?? "").trim().toUpperCase();
-    const mRaw = (raw.market ?? "JP").toUpperCase();
+    if (!isPlainObject(raw)) continue;
+    const symbolKey = asTrimmedString(raw.symbolKey, 200);
+    const symbol = asTrimmedString(raw.symbol, 32).toUpperCase();
+    const mRaw = asTrimmedString(raw.market, 16).toUpperCase() || "JP";
     const market: Market = mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
     if (!symbolKey || !symbol || market === "FUND" || seen.has(symbolKey)) {
+      continue;
+    }
+    if (!toValidatedYahooTicker(symbol, market)) {
       continue;
     }
     seen.add(symbolKey);
@@ -259,7 +259,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(payload, {
     headers: {
-      "Cache-Control": "private, max-age=1800",
+      "Cache-Control": "private, no-store",
     },
   });
 }

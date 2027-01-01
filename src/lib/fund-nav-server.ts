@@ -1,14 +1,23 @@
 import {
+  readResponseBytesWithLimit,
+  readResponseTextWithLimit,
+  safeUpstreamFetch,
+} from "./api-security";
+import {
   findFundPresetByCode,
   isValidJpFundCode,
   parseToushinCsvNavPoints,
 } from "./fund-nav";
-import { filterPointsByRange } from "./price-series";
+import {
+  filterPointsByRange,
+  type PriceHistoryLookback,
+} from "./price-series";
 import { decodeCsvBytes } from "./sbi-csv-parser";
 import type { PriceHistoryRange, PricePoint } from "./types";
 
 const UA =
   "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)";
+const MAX_FUND_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 async function fetchTextWithTimeout(
   url: string,
@@ -16,24 +25,24 @@ async function fetchTextWithTimeout(
 ): Promise<{ ok: boolean; text: string }> {
   const timeoutMs = options.timeoutMs ?? 6000;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(url, {
+      timeoutMs,
       headers: {
         "User-Agent": UA,
         Accept: "text/csv,text/html,application/json,*/*",
       },
-      next: { revalidate: options.revalidate ?? 3600 },
+      revalidate: options.revalidate ?? 3600,
     });
-    clearTimeout(timer);
     if (!res.ok) return { ok: false, text: "" };
     if (options.decodeShiftJis) {
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await readResponseBytesWithLimit(res, MAX_FUND_RESPONSE_BYTES);
       const decoded = decodeCsvBytes(buf);
       return { ok: true, text: decoded.text };
     }
-    return { ok: true, text: await res.text() };
+    return {
+      ok: true,
+      text: await readResponseTextWithLimit(res, MAX_FUND_RESPONSE_BYTES),
+    };
   } catch {
     return { ok: false, text: "" };
   }
@@ -186,14 +195,26 @@ async function fetchYahooChartFundSeries(
 export async function fetchFundNavHistory(
   fundCode: string,
   range: PriceHistoryRange,
-  earliestTradeIso?: string,
+  lookback?: PriceHistoryLookback,
 ): Promise<PricePoint[]> {
   const clean = fundCode.trim().toUpperCase();
   if (!isValidJpFundCode(clean)) return [];
 
   const csvPoints = await fetchToushinAssociationNavSeries(clean);
   if (csvPoints.length >= 2) {
-    return filterPointsByRange(csvPoints, range, earliestTradeIso);
+    if (range === "all") {
+      if (!lookback || lookback === "max") {
+        return csvPoints;
+      }
+      const years = lookback === "10y" ? 10 : 5;
+      const latestIso = csvPoints[csvPoints.length - 1].date;
+      const [y, m, d] = latestIso.split("-").map(Number);
+      const cutoff = new Date(Date.UTC(y - years, (m || 1) - 1, d || 1));
+      const cutoffIso = `${cutoff.getUTCFullYear()}-${String(cutoff.getUTCMonth() + 1).padStart(2, "0")}-${String(cutoff.getUTCDate()).padStart(2, "0")}`;
+      const filtered = csvPoints.filter((p) => p.date >= cutoffIso);
+      return filtered.length >= 2 ? filtered : csvPoints;
+    }
+    return filterPointsByRange(csvPoints, range);
   }
 
   return fetchYahooChartFundSeries(clean, range);

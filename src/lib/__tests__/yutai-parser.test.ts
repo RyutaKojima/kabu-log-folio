@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractYenValueFromText,
   parseYahooJpIncentiveHtml,
+  resolveYutaiForShares,
 } from "@/lib/yutai-parser";
 
 describe("extractYenValueFromText", () => {
@@ -122,5 +123,59 @@ describe("parseYahooJpIncentiveHtml", () => {
     expect(res.rightsMonths).toEqual([]);
     expect(res.estimatedAnnualValueJpy).toBe(0);
     expect(res.sourceUrl).toBe("https://finance.yahoo.co.jp/quote/8306.T/incentive");
+  });
+});
+
+describe("resolveYutaiForShares", () => {
+  it("matches benefit tiers client-side and encodes sourceUrl safely", () => {
+    const html = `
+      <html><body>
+        <h2>株主優待の概要</h2>
+        <table>
+          <tr><th>権利付き最終日</th><td>2026年12月28日、2027年6月28日</td></tr>
+          <tr><th>単元株数</th><td>100株</td></tr>
+          <tr><th>優待の種類</th><td>食事（割引）券</td></tr>
+        </table>
+        <h2>株主優待の内容</h2>
+        <p>株主様ご優待券（電子チケット）</p>
+        <table>
+          <tr><th>100株以上</th><td>2,000円分</td></tr>
+          <tr><th>300株以上</th><td>5,000円分</td></tr>
+          <tr><th>500株以上</th><td>8,000円分</td></tr>
+        </table>
+      </body></html>
+    `;
+
+    const parsed = parseYahooJpIncentiveHtml(html, { symbolCode: "3197" });
+    const item = {
+      annualValueJpy: parsed.estimatedAnnualValueJpy,
+      rightsMonths: parsed.rightsMonths,
+      description: parsed.description,
+      minShares: parsed.minShares,
+      longTermCondition: parsed.longTermCondition,
+      category: parsed.category,
+      tiers: parsed.tiers,
+      intro: parsed.intro,
+      isAnnualMentioned: parsed.isAnnualMentioned,
+    };
+
+    const at100 = resolveYutaiForShares(item, 100);
+    expect(at100.annualValueJpy).toBe(4000);
+    expect(at100.description).toContain("100株以上");
+
+    const at300 = resolveYutaiForShares(item, 300);
+    expect(at300.annualValueJpy).toBe(10000);
+    expect(at300.description).toContain("300株以上");
+
+    const at50 = resolveYutaiForShares(item, 50);
+    expect(at50.annualValueJpy).toBe(4000);
+    expect(at50.minShares).toBe(100);
+
+    const encoded = parseYahooJpIncentiveHtml("<html></html>", {
+      symbolCode: "3197/x",
+    });
+    expect(encoded.sourceUrl).toBe(
+      "https://finance.yahoo.co.jp/quote/3197%2FX.T/incentive",
+    );
   });
 });

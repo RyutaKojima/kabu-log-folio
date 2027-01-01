@@ -1,3 +1,4 @@
+import { validateAndSanitizeBackupPayload } from "./backup-validation";
 import { DriveSyncError } from "./google-auth";
 import type { PortfolioBackupPayload } from "./types";
 
@@ -152,24 +153,16 @@ export function parseDriveSyncDocument(raw: unknown): DriveSyncDocument {
       "同期データの updatedAt が不正です。",
     );
   }
-  if (
-    !candidate.payload ||
-    typeof candidate.payload !== "object" ||
-    candidate.payload.app !== "kabu-log-folio" ||
-    !candidate.payload.data ||
-    typeof candidate.payload.data !== "object"
-  ) {
-    throw new DriveSyncError(
-      "API_ERROR",
-      "同期データの payload が不正です。",
-    );
+  const validated = validateAndSanitizeBackupPayload(candidate.payload);
+  if (!validated.ok) {
+    throw new DriveSyncError("API_ERROR", validated.error);
   }
 
   return {
     schemaVersion: Math.floor(candidate.schemaVersion),
     updatedAt: Math.floor(candidate.updatedAt),
     app: "kabu-log-folio",
-    payload: candidate.payload,
+    payload: validated.payload,
   };
 }
 

@@ -1,4 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseJsonWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import { isValidJpFundCode } from "@/lib/fund-nav";
 import { fetchFundNavHistory } from "@/lib/fund-nav-server";
 import type {
@@ -8,6 +17,9 @@ import type {
   PortfolioHistoryRange,
   SimpleClosePoint,
 } from "@/lib/types";
+
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 const RANGE_CONFIG: Record<
   PortfolioHistoryRange,
@@ -38,17 +50,6 @@ interface YahooChartResponse {
   };
 }
 
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  return clean.replace(/\./g, "-");
-}
-
 function formatUtcDate(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
   const y = d.getUTCFullYear();
@@ -67,21 +68,21 @@ async function fetchYahooCloseSeries(
   )}?range=${yfRange}&interval=${yfInterval}&includePrePost=false`;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeUpstreamFetch(url, {
+      timeoutMs: 6500,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "application/json",
       },
-      next: { revalidate: 600 },
+      revalidate: 600,
     });
-    clearTimeout(timer);
 
     if (!res.ok) return [];
-    const json = (await res.json()) as YahooChartResponse;
+    const json = await readResponseJsonWithLimit<YahooChartResponse>(
+      res,
+      MAX_UPSTREAM_JSON_BYTES,
+    );
     const result = json.chart?.result?.[0];
     const timestamps = result?.timestamp;
     const closes = result?.indicators?.quote?.[0]?.close;
@@ -103,24 +104,19 @@ async function fetchYahooCloseSeries(
   }
 }
 
-interface RequestBody {
-  range?: string;
-  symbols?: Array<{ symbol?: string; market?: string }>;
-  benchmarks?: string[];
-}
-
 export async function POST(request: NextRequest) {
-  let body: RequestBody;
-  try {
-    body = (await request.json()) as RequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "portfolio-history:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rRaw = (body.range ?? "1y").toLowerCase();
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rRaw = asTrimmedString(body.range, 16).toLowerCase() || "1y";
   const range: PortfolioHistoryRange =
     rRaw === "3m" || rRaw === "6m" || rRaw === "1y" || rRaw === "3y"
       ? rRaw
@@ -128,7 +124,7 @@ export async function POST(request: NextRequest) {
 
   const requestedBenchmarks: BenchmarkId[] = [];
   for (const b of Array.isArray(body.benchmarks)
-    ? body.benchmarks
+    ? body.benchmarks.slice(0, 10)
     : ["SP500", "NIKKEI225", "TOPIX"]) {
     if (b === "SP500" || b === "NIKKEI225" || b === "TOPIX") {
       if (!requestedBenchmarks.includes(b)) requestedBenchmarks.push(b);
@@ -140,9 +136,13 @@ export async function POST(request: NextRequest) {
     | { kind: "fund"; key: string; fundCode: string }
   > = [];
   const seen = new Set<string>();
-  for (const item of Array.isArray(body.symbols) ? body.symbols : []) {
-    const symbol = (item.symbol ?? "").trim().toUpperCase();
-    const mRaw = (item.market ?? "JP").toUpperCase();
+  const rawSymbols = Array.isArray(body.symbols)
+    ? body.symbols.slice(0, MAX_RAW_ITEMS)
+    : [];
+  for (const item of rawSymbols) {
+    if (!isPlainObject(item)) continue;
+    const symbol = asTrimmedString(item.symbol, 32).toUpperCase();
+    const mRaw = asTrimmedString(item.market, 16).toUpperCase() || "JP";
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
     if (!symbol) continue;
@@ -153,7 +153,7 @@ export async function POST(request: NextRequest) {
       seen.add(key);
       stockTargets.push({ kind: "fund", key, fundCode: symbol });
     } else {
-      const yahooTicker = toYahooTicker(symbol, market);
+      const yahooTicker = toValidatedYahooTicker(symbol, market);
       if (!yahooTicker) continue;
       seen.add(key);
       stockTargets.push({ kind: "stock", key, yahooTicker });
@@ -228,7 +228,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(payload, {
     headers: {
-      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      "Cache-Control": "private, no-store",
     },
   });
 }

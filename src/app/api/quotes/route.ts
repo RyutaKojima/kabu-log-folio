@@ -1,4 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  asTrimmedString,
+  guardApiRequest,
+  isPlainObject,
+  parseJsonObjectBody,
+  readResponseJsonWithLimit,
+  safeUpstreamFetch,
+  toValidatedYahooTicker,
+} from "@/lib/api-security";
 import { isValidJpFundCode } from "@/lib/fund-nav";
 import { fetchFundLatestQuote } from "@/lib/fund-nav-server";
 import type {
@@ -29,16 +38,8 @@ interface YahooQuoteChartJson {
   };
 }
 
-function toYahooTicker(symbol: string, market: Market): string | null {
-  const clean = symbol.trim().toUpperCase();
-  if (!clean || market === "FUND") return null;
-  if (market === "JP") {
-    if (clean.includes(".")) return clean;
-    if (/^[0-9][0-9A-Z]{3}$/.test(clean)) return `${clean}.T`;
-    return clean;
-  }
-  return clean.replace(/\./g, "-");
-}
+const MAX_UPSTREAM_JSON_BYTES = 1024 * 1024;
+const MAX_RAW_ITEMS = 120;
 
 function extractPriceAndPrevClose(
   result: NonNullable<NonNullable<YahooQuoteChartJson["chart"]>["result"]>[number],
@@ -98,18 +99,15 @@ async function fetchYahooQuote(yahooTicker: string): Promise<{
   )}?range=5d&interval=1d&includePrePost=false`;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const upstream = await fetch(url, {
-      signal: controller.signal,
+    const upstream = await safeUpstreamFetch(url, {
+      timeoutMs: 6000,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; KabuLogFolio/1.0; +https://github.com/RyutaKojima/kabu-log-folio)",
         Accept: "application/json",
       },
-      next: { revalidate: 60 },
+      revalidate: 60,
     });
-    clearTimeout(timer);
 
     if (!upstream.ok) {
       return {
@@ -118,7 +116,10 @@ async function fetchYahooQuote(yahooTicker: string): Promise<{
       };
     }
 
-    const json = (await upstream.json()) as YahooQuoteChartJson;
+    const json = await readResponseJsonWithLimit<YahooQuoteChartJson>(
+      upstream,
+      MAX_UPSTREAM_JSON_BYTES,
+    );
     const result = json.chart?.result?.[0];
     if (!result) {
       return { ok: false, error: "銘柄情報が見つかりませんでした" };
@@ -193,7 +194,7 @@ async function fetchSingleStockQuote(
     };
   }
 
-  const yahooTicker = toYahooTicker(normalizedSymbol, market);
+  const yahooTicker = toValidatedYahooTicker(normalizedSymbol, market);
   if (!yahooTicker) {
     return {
       symbol: normalizedSymbol,
@@ -231,35 +232,38 @@ async function fetchSingleStockQuote(
   };
 }
 
-interface QuotesRequestBody {
-  items?: Array<{ symbol?: string; market?: string }>;
-  includeUsdJpy?: boolean;
-}
-
 export async function POST(request: NextRequest) {
-  let body: QuotesRequestBody;
-  try {
-    body = (await request.json()) as QuotesRequestBody;
-  } catch {
-    return NextResponse.json(
-      { error: "不正なリクエスト形式です。" },
-      { status: 400 },
-    );
-  }
+  const guardResponse = guardApiRequest(request, {
+    routeKey: "quotes:post",
+    maxRequests: 20,
+    requireJsonContentType: true,
+  });
+  if (guardResponse) return guardResponse;
 
-  const rawItems = Array.isArray(body.items) ? body.items : [];
+  const parsedBody = await parseJsonObjectBody(request);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.body;
+
+  const rawItems = Array.isArray(body.items)
+    ? body.items.slice(0, MAX_RAW_ITEMS)
+    : [];
   const includeUsdJpy = body.includeUsdJpy !== false;
 
   const deduped: Array<{ symbol: string; market: Market }> = [];
   const seen = new Set<string>();
   for (const raw of rawItems) {
-    const symbol = (raw.symbol ?? "").trim().toUpperCase();
-    const mRaw = (raw.market ?? "JP").toUpperCase();
+    if (!isPlainObject(raw)) continue;
+    const symbol = asTrimmedString(raw.symbol, 32).toUpperCase();
+    const mRaw = asTrimmedString(raw.market, 16).toUpperCase() || "JP";
     const market: Market =
       mRaw === "US" || mRaw === "FUND" ? mRaw : "JP";
     const key = `${market}|${symbol}`;
     if (!symbol || seen.has(key)) continue;
-    if (market === "FUND" && !isValidJpFundCode(symbol)) continue;
+    if (market === "FUND") {
+      if (!isValidJpFundCode(symbol)) continue;
+    } else if (!toValidatedYahooTicker(symbol, market)) {
+      continue;
+    }
     seen.add(key);
     deduped.push({ symbol, market });
     if (deduped.length >= 60) break;
@@ -311,7 +315,7 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json(payload, {
     headers: {
-      "Cache-Control": "private, max-age=60",
+      "Cache-Control": "private, no-store",
     },
   });
 }

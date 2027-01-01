@@ -321,6 +321,12 @@ export interface ShareholderBenefit {
   updatedAt: string; // YYYY-MM-DD
 }
 
+export interface YutaiTier {
+  minShares: number;
+  text: string;
+  valueJpy?: number;
+}
+
 export interface YutaiLookupItem {
   symbolKey: string;
   symbol: string;
@@ -332,6 +338,9 @@ export interface YutaiLookupItem {
   longTermCondition?: string;
   category?: string;
   sourceUrl?: string;
+  tiers?: YutaiTier[];
+  intro?: string;
+  isAnnualMentioned?: boolean;
   message?: string;
 }
 

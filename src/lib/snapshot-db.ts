@@ -151,3 +151,20 @@ export async function deleteGenerationSnapshot(id: string): Promise<void> {
     // Ignore IndexedDB errors
   }
 }
+
+export async function clearAllGenerationSnapshots(): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openSnapshotDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error ?? new Error("IndexedDB clear error"));
+    });
+    db.close();
+  } catch {
+    // Ignore IndexedDB errors
+  }
+}
