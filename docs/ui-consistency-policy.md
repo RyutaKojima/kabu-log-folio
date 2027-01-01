@@ -38,6 +38,7 @@
 | `BuySimulatorSection` | `src/components/buy-simulator-section.tsx` | 買い増し・ナンピン／新規購入シミュレーター（株数/予算指定、想定単価、口座区分、平均取得単価・配当・構成比・NISA残枠・優待条件達成試算）。詳細モーダル §8 直後に配置 |
 | `StockCompareModal` | `src/components/stock-compare-modal.tsx` | 保有銘柄・ウォッチリストを横断して 2〜4 銘柄を比較する横並び比較モーダル（正規化価格推移・利回り・優待・配当安全性・52週レンジ） |
 | `StockRecentTradesSection` | `src/components/stock-detail-parts.tsx` | 直近売買記録リスト（日付・売買区分・数量×単価・受渡金額、全件リンク付き） |
+| `useBodyScrollLock` | `src/lib/use-body-scroll-lock.ts` / `src/lib/modal-history.ts` | モーダル・ダイアログ共通の背景スクロールロック（参照カウント）、最前面 `Esc` キー閉じ、およびブラウザバック時のモーダル閉じ（積み重ね対応・内部 `<Link>` 遷移保護） |
 
 ---
 

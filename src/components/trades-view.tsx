@@ -263,7 +263,7 @@ export function TradesView() {
     setTradeFormError(null);
   }, []);
 
-  useBodyScrollLock(selectedTradeId !== null && !tradeModalOpen, closeDetail);
+  useBodyScrollLock(selectedTradeId !== null, closeDetail);
   useBodyScrollLock(tradeModalOpen, closeTradeModal);
 
   const {
