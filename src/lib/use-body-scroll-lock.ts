@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { getBrowserModalHistoryController } from "./modal-history";
 
 interface SavedScrollLockState {
+  scrollX: number;
   scrollY: number;
   lockedUrl: string;
   htmlOverflow: string;
@@ -71,12 +72,14 @@ function acquireScrollLock() {
   scrollLockCount += 1;
   if (scrollLockCount > 1) return;
 
+  const scrollX = window.scrollX;
   const scrollY = window.scrollY;
   const html = document.documentElement;
   const body = document.body;
   const scrollbarWidth = window.innerWidth - html.clientWidth;
 
   savedScrollLockState = {
+    scrollX,
     scrollY,
     lockedUrl: window.location.href,
     htmlOverflow: html.style.overflow,
@@ -130,7 +133,7 @@ function releaseScrollLock() {
 
   // Avoid jumping to the previous page's scroll offset after a <Link> navigation.
   if (window.location.href === saved.lockedUrl) {
-    window.scrollTo(0, saved.scrollY);
+    window.scrollTo(saved.scrollX, saved.scrollY);
   }
 }
 
