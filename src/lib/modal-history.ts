@@ -10,6 +10,8 @@ export interface ModalHistoryHost {
   go: (delta: number) => void;
   addPopStateListener: (listener: (event: PopStateLikeEvent) => void) => void;
   removePopStateListener: (listener: (event: PopStateLikeEvent) => void) => void;
+  getScrollRestoration?: () => ScrollRestoration | undefined;
+  setScrollRestoration?: (value: ScrollRestoration) => void;
   scheduleMicrotask?: (callback: () => void) => void;
   setTimeout?: (callback: () => void, ms: number) => unknown;
   clearTimeout?: (id: unknown) => void;
@@ -30,6 +32,7 @@ export interface ModalHistoryController {
 export interface ModalHistoryControllerOptions {
   sessionPrefix?: string;
   internalBackTimeoutMs?: number;
+  scrollRestorationRestoreDelayMs?: number;
 }
 
 interface ActiveModalEntry {
@@ -38,6 +41,7 @@ interface ActiveModalEntry {
 }
 
 const DEFAULT_INTERNAL_BACK_TIMEOUT_MS = 300;
+const DEFAULT_SCROLL_RESTORATION_RESTORE_DELAY_MS = 50;
 
 export function getModalHistoryToken(state: unknown): string | null {
   if (!state || typeof state !== "object" || Array.isArray(state)) {
@@ -80,6 +84,9 @@ export function createModalHistoryController(
     options?.sessionPrefix ?? createDefaultSessionPrefix();
   const internalBackTimeoutMs =
     options?.internalBackTimeoutMs ?? DEFAULT_INTERNAL_BACK_TIMEOUT_MS;
+  const scrollRestorationRestoreDelayMs =
+    options?.scrollRestorationRestoreDelayMs ??
+    DEFAULT_SCROLL_RESTORATION_RESTORE_DELAY_MS;
 
   const scheduleMicrotask =
     host.scheduleMicrotask ??
@@ -100,6 +107,8 @@ export function createModalHistoryController(
   let tokenSeq = 0;
   let pendingInternalBack = false;
   let backTimeoutId: unknown = null;
+  let savedScrollRestoration: ScrollRestoration | null = null;
+  let restoreScrollRestorationTimerId: unknown = null;
   let reconcileScheduled = false;
   let attached = false;
   let disposed = false;
@@ -111,15 +120,81 @@ export function createModalHistoryController(
     }
   };
 
+  const clearRestoreScrollRestorationTimer = () => {
+    if (restoreScrollRestorationTimerId !== null) {
+      clearTimer(restoreScrollRestorationTimerId);
+      restoreScrollRestorationTimerId = null;
+    }
+  };
+
+  const suspendScrollRestoration = () => {
+    clearRestoreScrollRestorationTimer();
+    if (
+      savedScrollRestoration !== null ||
+      !host.getScrollRestoration ||
+      !host.setScrollRestoration
+    ) {
+      return;
+    }
+    try {
+      const current = host.getScrollRestoration();
+      if (current && current !== "manual") {
+        savedScrollRestoration = current;
+        host.setScrollRestoration("manual");
+      }
+    } catch {
+      // Ignore environments that disallow mutating history.scrollRestoration.
+    }
+  };
+
+  const restoreScrollRestorationNow = () => {
+    clearRestoreScrollRestorationTimer();
+    if (savedScrollRestoration === null || !host.setScrollRestoration) {
+      return;
+    }
+    const prev = savedScrollRestoration;
+    savedScrollRestoration = null;
+    try {
+      host.setScrollRestoration(prev);
+    } catch {
+      // Ignore environments that disallow mutating history.scrollRestoration.
+    }
+  };
+
+  const scheduleRestoreScrollRestoration = () => {
+    if (
+      savedScrollRestoration === null ||
+      restoreScrollRestorationTimerId !== null
+    ) {
+      return;
+    }
+    restoreScrollRestorationTimerId = setTimer(() => {
+      restoreScrollRestorationTimerId = null;
+      if (
+        disposed ||
+        activeModals.length > 0 ||
+        pushedTokens.length > 0 ||
+        pendingInternalBack
+      ) {
+        return;
+      }
+      restoreScrollRestorationNow();
+    }, scrollRestorationRestoreDelayMs);
+  };
+
   const maybeDetachListener = () => {
     if (
-      attached &&
       activeModals.length === 0 &&
       pushedTokens.length === 0 &&
       !pendingInternalBack
     ) {
-      host.removePopStateListener(handlePopState);
-      attached = false;
+      if (attached) {
+        host.removePopStateListener(handlePopState);
+        attached = false;
+      }
+      // Delay restoring scrollRestoration so post-popstate browser scroll
+      // restoration still sees "manual" and cannot jump back to scrollY = 0.
+      scheduleRestoreScrollRestoration();
     }
   };
 
@@ -287,6 +362,7 @@ export function createModalHistoryController(
         onClose,
       };
       activeModals.push(entry);
+      suspendScrollRestoration();
       attachListener();
       scheduleReconcile();
 
@@ -312,6 +388,7 @@ export function createModalHistoryController(
     dispose() {
       disposed = true;
       clearBackTimeout();
+      restoreScrollRestorationNow();
       if (attached) {
         host.removePopStateListener(handlePopState);
         attached = false;
@@ -345,6 +422,15 @@ export function getBrowserModalHistoryController(): ModalHistoryController | nul
       },
       removePopStateListener: (listener) => {
         window.removeEventListener("popstate", listener);
+      },
+      getScrollRestoration: () =>
+        "scrollRestoration" in window.history
+          ? window.history.scrollRestoration
+          : undefined,
+      setScrollRestoration: (value) => {
+        if ("scrollRestoration" in window.history) {
+          window.history.scrollRestoration = value;
+        }
       },
     });
   }

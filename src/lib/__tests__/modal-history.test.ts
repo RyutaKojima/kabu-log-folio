@@ -12,12 +12,17 @@ interface HistoryEntry {
   url: string;
 }
 
-function createMockHistoryHost(initialState: unknown = null, initialUrl = "/") {
+function createMockHistoryHost(
+  initialState: unknown = null,
+  initialUrl = "/",
+  initialScrollRestoration: ScrollRestoration = "auto",
+) {
   const entries: HistoryEntry[] = [{ state: initialState, url: initialUrl }];
   let index = 0;
+  let scrollRestoration: ScrollRestoration = initialScrollRestoration;
   const listeners = new Set<(event: PopStateLikeEvent) => void>();
   const microtasks: Array<() => void> = [];
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { cb: () => void; ms: number }>();
   let nextTimerId = 1;
   const pendingGos: Array<() => void> = [];
   let autoFlushGo = true;
@@ -52,6 +57,11 @@ function createMockHistoryHost(initialState: unknown = null, initialUrl = "/") {
     }
   });
 
+  const getScrollRestorationSpy = vi.fn(() => scrollRestoration);
+  const setScrollRestorationSpy = vi.fn((value: ScrollRestoration) => {
+    scrollRestoration = value;
+  });
+
   const host = {
     getState: () => entries[index].state,
     pushState: pushStateSpy,
@@ -64,12 +74,14 @@ function createMockHistoryHost(initialState: unknown = null, initialUrl = "/") {
         listeners.delete(listener);
       },
     ),
+    getScrollRestoration: getScrollRestorationSpy,
+    setScrollRestoration: setScrollRestorationSpy,
     scheduleMicrotask: (cb: () => void) => {
       microtasks.push(cb);
     },
-    setTimeout: (cb: () => void) => {
+    setTimeout: (cb: () => void, ms: number) => {
       const id = nextTimerId++;
-      timers.set(id, cb);
+      timers.set(id, { cb, ms });
       return id;
     },
     clearTimeout: (id: unknown) => {
@@ -96,8 +108,8 @@ function createMockHistoryHost(initialState: unknown = null, initialUrl = "/") {
   const flushTimers = () => {
     const list = [...timers.values()];
     timers.clear();
-    for (const cb of list) {
-      cb();
+    for (const timer of list) {
+      timer.cb();
     }
   };
 
@@ -113,6 +125,9 @@ function createMockHistoryHost(initialState: unknown = null, initialUrl = "/") {
     getIndex: () => index,
     getCurrentEntry: () => entries[index],
     getListenerCount: () => listeners.size,
+    getScrollRestoration: () => scrollRestoration,
+    getScrollRestorationSpy,
+    setScrollRestorationSpy,
     pushStateSpy,
     goSpy,
     flushMicrotasks,
@@ -550,5 +565,117 @@ describe("modal-history", () => {
     detailReg.unregister();
     mock.flushMicrotasks();
     expect(mock.getListenerCount()).toBe(0);
+  });
+
+  it("suspends scrollRestoration on register and restores it after delayed timer for Back and programmatic close", () => {
+    const mock = createMockHistoryHost({ __NA: true }, "/", "auto");
+    const controller = createModalHistoryController(mock.host, {
+      sessionPrefix: "sr1",
+      scrollRestorationRestoreDelayMs: 50,
+    });
+    const onClose = vi.fn();
+
+    // Browser Back path
+    const reg1 = controller.register(onClose);
+    expect(mock.getScrollRestoration()).toBe("manual");
+    mock.flushMicrotasks();
+
+    mock.userBack();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    reg1.unregister();
+    mock.flushMicrotasks();
+    // Must remain "manual" synchronously after popstate until restore delay fires
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    mock.flushTimers();
+    expect(mock.getScrollRestoration()).toBe("auto");
+
+    // Programmatic close (× / go(-1)) path
+    const reg2 = controller.register(onClose);
+    expect(mock.getScrollRestoration()).toBe("manual");
+    mock.flushMicrotasks();
+
+    reg2.unregister();
+    mock.flushMicrotasks();
+    expect(mock.goSpy).toHaveBeenCalledWith(-1);
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    mock.flushTimers();
+    expect(mock.getScrollRestoration()).toBe("auto");
+  });
+
+  it("preserves scrollRestoration when it was already manual before opening a modal", () => {
+    const mock = createMockHistoryHost({ __NA: true }, "/", "manual");
+    const controller = createModalHistoryController(mock.host, {
+      sessionPrefix: "sr2",
+    });
+
+    const reg = controller.register(vi.fn());
+    mock.flushMicrotasks();
+    reg.unregister();
+    mock.flushMicrotasks();
+    mock.flushTimers();
+
+    expect(mock.getScrollRestoration()).toBe("manual");
+    expect(mock.setScrollRestorationSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels pending scrollRestoration restore when rapidly opening a second modal", () => {
+    const mock = createMockHistoryHost({ __NA: true }, "/", "auto");
+    const controller = createModalHistoryController(mock.host, {
+      sessionPrefix: "sr3",
+    });
+
+    const reg1 = controller.register(vi.fn());
+    mock.flushMicrotasks();
+    reg1.unregister();
+    mock.flushMicrotasks();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    // Reopen before restore delay fires
+    const reg2 = controller.register(vi.fn());
+    mock.flushMicrotasks();
+    mock.flushTimers();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    reg2.unregister();
+    mock.flushMicrotasks();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    mock.flushTimers();
+    expect(mock.getScrollRestoration()).toBe("auto");
+  });
+
+  it("restores scrollRestoration after an external Link navigation unmounts the modal", () => {
+    const mock = createMockHistoryHost({ __NA: true }, "/", "auto");
+    const controller = createModalHistoryController(mock.host, {
+      sessionPrefix: "sr4",
+    });
+
+    const reg = controller.register(vi.fn());
+    mock.flushMicrotasks();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    mock.externalPush({ __NA: true, route: "/dividends" }, "/dividends");
+    reg.unregister();
+    mock.flushMicrotasks();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    mock.flushTimers();
+    expect(mock.getScrollRestoration()).toBe("auto");
+  });
+
+  it("restores scrollRestoration immediately on dispose", () => {
+    const mock = createMockHistoryHost({ __NA: true }, "/", "auto");
+    const controller = createModalHistoryController(mock.host, {
+      sessionPrefix: "sr5",
+    });
+
+    controller.register(vi.fn());
+    mock.flushMicrotasks();
+    expect(mock.getScrollRestoration()).toBe("manual");
+
+    controller.dispose();
+    expect(mock.getScrollRestoration()).toBe("auto");
   });
 });
