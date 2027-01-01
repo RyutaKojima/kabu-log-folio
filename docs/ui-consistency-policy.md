@@ -79,6 +79,7 @@
 - [ ] **共通コンポーネントを優先利用・拡張したか？**（`stock-detail-parts.tsx` や `symbol-note-section.tsx` 等に統合し、コピペ実装を避ける）
 - [ ] **データストアを共有できるか？**（`symbolKey = getDividendSymbolKey(...)` で共有し、「保有へ登録」後にデータがそのまま引き継がれる設計にする）
 - [ ] **固有情報のみ差分になっているか？**（保有固有＝取得単価/数量/口座/損益、ウォッチ固有＝目標買値/乖離/ウォッチメモ）
+- [ ] **Android 等モバイルブラウザで URL バー表示時にモーダル上部が隠れないか？**（外側ダイアログは `h-dvh overflow-hidden pt-[calc(env(safe-area-inset-top,0px)+1rem)]`、内側シートは `vh` ではなく `max-h-[min(100%,85dvh)] sm:max-h-[90dvh]` と下部セーフエリア余白を使用する）
 - [ ] **プライバシーマスク・ダークモード・モバイル表示に対応しているか？**
 - [ ] **`npm test` / `npm run lint` / `npm run build` がすべて通っているか？**
 
