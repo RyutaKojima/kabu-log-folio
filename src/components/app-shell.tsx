@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { getAppVersionInfo, type DeployEnv } from "@/lib/app-version";
 import { evaluateBackupReminder } from "@/lib/backup-reminder";
 import { MAX_BACKUP_FILE_BYTES } from "@/lib/backup-validation";
 import { useDriveSync } from "@/lib/drive-sync-context";
@@ -19,6 +20,7 @@ import { useBodyScrollLock } from "@/lib/use-body-scroll-lock";
 import { GenerationSnapshotList } from "./generation-snapshot-list";
 import { GoogleDriveSyncPanel } from "./google-drive-sync-panel";
 
+const APP_VERSION_INFO = getAppVersionInfo();
 const CLIENT_BOOT_MS = typeof window !== "undefined" ? Date.now() : 0;
 const noopSubscribe = () => () => {};
 
@@ -181,6 +183,12 @@ const DATA_MODE_META: Record<DataMode, { label: string; badgeClass: string }> = 
     label: "データなし",
     badgeClass: "bg-subtle text-ink-secondary border-hairline",
   },
+};
+
+const DEPLOY_ENV_BADGE_CLASS: Record<DeployEnv, string> = {
+  production: "border-emerald-200 bg-gain-bg text-gain",
+  preview: "border-amber-200 bg-amber-50 text-amber-800",
+  development: "border-brand/30 bg-brand-soft text-brand",
 };
 
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -663,6 +671,34 @@ export function AppShell({ children }: { children: ReactNode }) {
                 サンプル復元
               </button>
             </div>
+
+            <div
+              id="desktop-app-version"
+              className="mt-2.5 border-t border-hairline pt-2 text-[10px] text-ink-muted"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
+                  <span className="font-semibold text-ink">
+                    {APP_VERSION_INFO.versionLabel}
+                  </span>
+                  {APP_VERSION_INFO.commitSha && (
+                    <span className="truncate">
+                      #{APP_VERSION_INFO.commitSha}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`inline-flex shrink-0 rounded border px-1.5 py-0.5 text-[9px] leading-none font-semibold ${DEPLOY_ENV_BADGE_CLASS[APP_VERSION_INFO.deployEnv]}`}
+                >
+                  {APP_VERSION_INFO.deployEnvLabel}
+                </span>
+              </div>
+              {APP_VERSION_INFO.buildTimeLabel && (
+                <div className="tabular-nums mt-1 text-[10px] text-ink-muted">
+                  ビルド: {APP_VERSION_INFO.buildTimeLabel}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </aside>
@@ -1031,6 +1067,44 @@ export function AppShell({ children }: { children: ReactNode }) {
                   全データクリア
                 </button>
               </div>
+            </div>
+
+            <div
+              id="mobile-app-version"
+              className="mt-4 rounded-xl border border-hairline bg-subtle/60 p-3.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-ink-secondary">
+                  アプリ・デプロイ情報
+                </span>
+                <span
+                  className={`inline-flex shrink-0 rounded border px-1.5 py-0.5 text-[10px] leading-none font-semibold ${DEPLOY_ENV_BADGE_CLASS[APP_VERSION_INFO.deployEnv]}`}
+                >
+                  {APP_VERSION_INFO.deployEnvLabel}
+                </span>
+              </div>
+              <dl className="mt-2.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-ink-muted">バージョン</dt>
+                  <dd className="tabular-nums font-mono font-semibold text-ink">
+                    {APP_VERSION_INFO.versionLabel}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-ink-muted">コミット</dt>
+                  <dd className="font-mono text-ink-secondary">
+                    {APP_VERSION_INFO.commitSha
+                      ? `#${APP_VERSION_INFO.commitSha}`
+                      : "—"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-ink-muted">ビルド日時</dt>
+                  <dd className="tabular-nums text-ink-secondary">
+                    {APP_VERSION_INFO.buildTimeLabel || "—"}
+                  </dd>
+                </div>
+              </dl>
             </div>
           </div>
         </div>

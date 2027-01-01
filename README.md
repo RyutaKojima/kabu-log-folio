@@ -102,7 +102,7 @@ npm start
 
 ## デプロイ（Vercel / GitHub 連携）
 
-データベースや環境変数の設定は不要なため、Vercel の GitHub 連携のみでそのまま公開できます（`vercel.json` で東京リージョン `hnd1`、`package.json` で Node.js `22.x` を指定）。
+データベースや環境変数の設定は不要なため、Vercel の GitHub 連携のみでそのまま公開できます（`vercel.json` で東京リージョン `hnd1`、`package.json` で Node.js `26.x` を指定）。
 
 ### 初回公開手順
 
