@@ -124,6 +124,38 @@ describe("parseYahooJpIncentiveHtml", () => {
     expect(res.estimatedAnnualValueJpy).toBe(0);
     expect(res.sourceUrl).toBe("https://finance.yahoo.co.jp/quote/8306.T/incentive");
   });
+
+  it("safely strips script/style with whitespace end tags, nested script payloads, and avoids double-unescaping", () => {
+    const html = `
+      <html><body>
+        <script>const bad = "10,000円分";</script >
+        <style>.hidden { color: red; }</style >
+        <h2>株主優待の概要</h2>
+        <table>
+          <tr><th>権利付き最終日</th><td>2027年3月29日</td></tr>
+          <tr><th>単元株数</th><td>100株</td></tr>
+          <tr><th>優待の種類</th><td>金券</td></tr>
+        </table>
+        <h2>株主優待の内容</h2>
+        <p>優待券 &amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;<script>window.__BAD__=1</script ><style>.x{}</style ></p>
+        <table>
+          <tr><th>100株以上</th><td>QUOカード 1,000円分<scr<script>ipt>alert(2)</script></td></tr>
+        </table>
+      </body></html>
+    `;
+
+    const res = parseYahooJpIncentiveHtml(html, {
+      symbolCode: "9999",
+      holdingShares: 100,
+    });
+    expect(res.hasBenefit).toBe(true);
+    expect(res.estimatedAnnualValueJpy).toBe(1000);
+    expect(res.description).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(res.description).not.toContain("<script>");
+    expect(res.description).not.toContain("window.__BAD__");
+    expect(res.description).not.toContain(".x{}");
+    expect(res.description).not.toContain("alert(2)");
+  });
 });
 
 describe("resolveYutaiForShares", () => {

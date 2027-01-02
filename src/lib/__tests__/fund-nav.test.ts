@@ -27,6 +27,11 @@ describe("fund-nav", () => {
     const sp500 = guessFundPresetByName("SBI・V・S&P500インデックス・ファンド");
     expect(sp500?.code).toBe("89311199");
 
+    const sp500HalfWidthDot = guessFundPresetByName(
+      "SBI･V･S&P500インデックス･ファンド",
+    );
+    expect(sp500HalfWidthDot?.code).toBe("89311199");
+
     const unknown = guessFundPresetByName("未知のアクティブファンド");
     expect(unknown).toBeNull();
   });
