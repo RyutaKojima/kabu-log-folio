@@ -45,13 +45,14 @@
 - **パッケージマネージャ**: npm
 - **テスト**: Vitest 4（ユニットテスト）
 - **Lint**: ESLint（`eslint-config-next`）
-- **CI**: GitHub Actions（PR作成時・`main` ブランチへのプッシュ時に `npm ci` / `npm run lint` / `npm test` / `npm run build` を実行。あわせて gitleaks で履歴全体の秘密情報混入を検査）
+- **CI**: GitHub Actions（PR作成時・`main` ブランチへのプッシュ時に `npm ci` / `npm run lint` / `npm test` / `npm run build` を実行。あわせて gitleaks で履歴全体の秘密情報混入を検査し、CodeQL Analysis で JavaScript/TypeScript および GitHub Actions の静的セキュリティ解析を push/PR・週次スケジュールで実行）
 
 ## ディレクトリ構成
 
 ```text
 .
 ├── .github/workflows/ci.yml      # GitHub Actions CI設定
+├── .github/workflows/codeql.yml  # GitHub Actions CodeQL Analysis設定
 ├── docs/
 │   └── ui-consistency-policy.md  # 保有銘柄・ウォッチリスト UI統一開発ポリシー
 ├── public/icons/                 # PWA・アプリアイコン一式
