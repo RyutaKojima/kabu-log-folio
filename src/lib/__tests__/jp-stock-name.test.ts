@@ -16,6 +16,15 @@ describe("cleanJpStockName", () => {
     );
   });
 
+  it("decodes HTML entities in a single pass without double-unescaping", () => {
+    expect(cleanJpStockName("A&amp;lt;B&amp;amp;C&amp;quot;D")).toBe(
+      "A&lt;B&amp;C&quot;D",
+    );
+    expect(
+      cleanJpStockName("&lt;X&gt; &quot;Y&quot; &#39;Z&#39; &apos;W&apos;&nbsp;Co."),
+    ).toBe(`<X> "Y" 'Z' 'W' Co.`);
+  });
+
   it("rejects empty strings and generic Yahoo! Finance error/site titles", () => {
     expect(cleanJpStockName("   ")).toBe("");
     expect(cleanJpStockName("Yahoo!ファイナンス - 株価・株式情報")).toBe("");

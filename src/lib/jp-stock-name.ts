@@ -1,11 +1,18 @@
+const HTML_ENTITY_MAP: Record<string, string> = {
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&nbsp;": " ",
+};
+
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&nbsp;/gi, " ");
+  return input.replace(
+    /&(?:amp|quot|#39|apos|lt|gt|nbsp);/gi,
+    (entity) => HTML_ENTITY_MAP[entity.toLowerCase()] ?? entity,
+  );
 }
 
 /**

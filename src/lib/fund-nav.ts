@@ -139,7 +139,6 @@ function normalizeFundName(name: string): string {
   return name
     .normalize("NFKC")
     .replace(/\s+/g, " ")
-    .replace(/・/g, "・")
     .trim();
 }
 

@@ -16,24 +16,166 @@ export interface ParsedYutaiInfo {
   sourceUrl: string;
 }
 
+const HTML_ENTITY_MAP: Record<string, string> = {
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&nbsp;": " ",
+};
+
+const BLOCK_SEPARATOR_CLOSING_TAGS = new Set([
+  "p",
+  "div",
+  "li",
+  "tr",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "dt",
+  "dd",
+  "th",
+  "td",
+]);
+
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&nbsp;/gi, " ");
+  return input.replace(
+    /&(?:amp|quot|#39|apos|lt|gt|nbsp);/gi,
+    (entity) => HTML_ENTITY_MAP[entity.toLowerCase()] ?? entity,
+  );
+}
+
+function isTagNameDelimiter(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    ch === ">" ||
+    ch === "/" ||
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\n" ||
+    ch === "\r" ||
+    ch === "\f"
+  );
+}
+
+function removeRawTextElements(html: string): string {
+  const lower = html.toLowerCase();
+  let result = "";
+  let i = 0;
+
+  while (i < html.length) {
+    const ltIdx = lower.indexOf("<", i);
+    if (ltIdx === -1) {
+      result += html.slice(i);
+      break;
+    }
+
+    result += html.slice(i, ltIdx);
+
+    let tagName: "script" | "style" | null = null;
+    if (
+      lower.startsWith("<script", ltIdx) &&
+      isTagNameDelimiter(lower[ltIdx + 7])
+    ) {
+      tagName = "script";
+    } else if (
+      lower.startsWith("<style", ltIdx) &&
+      isTagNameDelimiter(lower[ltIdx + 6])
+    ) {
+      tagName = "style";
+    }
+
+    if (!tagName) {
+      result += "<";
+      i = ltIdx + 1;
+      continue;
+    }
+
+    const openEnd = lower.indexOf(">", ltIdx + 1 + tagName.length);
+    if (openEnd === -1) {
+      result += " ";
+      break;
+    }
+
+    const closeToken = `</${tagName}`;
+    let searchPos = openEnd + 1;
+    let afterClose = -1;
+
+    while (searchPos < lower.length) {
+      const candidate = lower.indexOf(closeToken, searchPos);
+      if (candidate === -1) break;
+      const delimIdx = candidate + closeToken.length;
+      if (isTagNameDelimiter(lower[delimIdx])) {
+        const closeEnd = lower.indexOf(">", delimIdx);
+        afterClose = closeEnd === -1 ? html.length : closeEnd + 1;
+        break;
+      }
+      searchPos = delimIdx;
+    }
+
+    result += " ";
+    if (afterClose === -1) {
+      break;
+    }
+    i = afterClose;
+  }
+
+  return result;
+}
+
+function readTagInfo(rawTagInner: string): { isClosing: boolean; tagName: string } {
+  const trimmed = rawTagInner.trimStart();
+  const isClosing = trimmed.startsWith("/");
+  const nameStart = isClosing ? 1 : 0;
+  let nameEnd = nameStart;
+
+  while (nameEnd < trimmed.length) {
+    const ch = trimmed[nameEnd];
+    if (isTagNameDelimiter(ch)) break;
+    nameEnd += 1;
+  }
+
+  return {
+    isClosing,
+    tagName: trimmed.slice(nameStart, nameEnd).toLowerCase(),
+  };
 }
 
 function stripTagsAndNormalize(html: string): string {
-  const withoutScripts = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<\/(p|div|li|tr|h[1-6]|dt|dd|th|td)>/gi, " ")
-    .replace(/<[^>]+>/g, "");
-  return decodeHtmlEntities(withoutScripts)
+  const withoutRaw = removeRawTextElements(html);
+  let stripped = "";
+  let i = 0;
+
+  while (i < withoutRaw.length) {
+    const ltIdx = withoutRaw.indexOf("<", i);
+    if (ltIdx === -1) {
+      stripped += withoutRaw.slice(i);
+      break;
+    }
+
+    stripped += withoutRaw.slice(i, ltIdx);
+    const gtIdx = withoutRaw.indexOf(">", ltIdx + 1);
+    if (gtIdx === -1) {
+      break;
+    }
+
+    const { isClosing, tagName } = readTagInfo(withoutRaw.slice(ltIdx + 1, gtIdx));
+    if (
+      (!isClosing && tagName === "br") ||
+      (isClosing && BLOCK_SEPARATOR_CLOSING_TAGS.has(tagName))
+    ) {
+      stripped += " ";
+    }
+
+    i = gtIdx + 1;
+  }
+
+  return decodeHtmlEntities(stripped)
     .normalize("NFKC")
     .replace(/\s+/g, " ")
     .trim();
@@ -87,9 +229,7 @@ function isolateMainIncentiveSection(html: string): {
   overviewHtml: string;
   contentHtml: string;
 } {
-  const cleanHtml = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const cleanHtml = removeRawTextElements(html);
 
   const overviewIdx = cleanHtml.indexOf("株主優待の概要");
   const contentIdx = cleanHtml.indexOf("株主優待の内容");
