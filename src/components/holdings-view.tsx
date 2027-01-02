@@ -2439,7 +2439,7 @@ export function HoldingsView() {
 
         return (
           <div
-            className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] max-sm:standalone:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:items-center sm:p-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="holding-detail-title"
@@ -2453,7 +2453,7 @@ export function HoldingsView() {
             />
             <div
               ref={detailScrollRef}
-              className="relative z-10 isolate max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] sm:max-h-[90dvh] sm:max-w-2xl sm:rounded-2xl sm:px-6 sm:pt-0 sm:pb-6"
+              className="relative z-10 isolate max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-0 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl [backface-visibility:hidden] [transform:translateZ(0)] max-sm:standalone:max-h-[min(100%,96dvh)] sm:max-h-[90dvh] sm:max-w-2xl sm:rounded-2xl sm:px-6 sm:pt-0 sm:pb-6"
               onClick={(e) => e.stopPropagation()}
             >
               <PullToCloseHandle

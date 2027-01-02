@@ -876,12 +876,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="mobile-settings-title"
-          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] md:hidden"
+          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] standalone:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] md:hidden"
           onClick={() => setMobileSettingsOpen(false)}
         >
           <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="relative z-10 max-h-[min(100%,85dvh)] w-full overflow-y-auto rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl"
+            className="relative z-10 max-h-[min(100%,85dvh)] w-full overflow-y-auto rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl standalone:max-h-[min(100%,96dvh)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1116,12 +1116,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="backup-modal-title"
-          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain pt-[calc(env(safe-area-inset-top,0px)+1rem)] max-sm:standalone:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:items-center sm:p-4"
           onClick={() => setBackupModalOpen(false)}
         >
           <div aria-hidden="true" className="fixed inset-0 bg-ink/40" />
           <div
-            className="relative z-10 isolate max-h-[min(100%,85dvh)] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl sm:max-h-[90dvh] sm:rounded-2xl sm:p-6"
+            className="relative z-10 isolate max-h-[min(100%,85dvh)] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl max-sm:standalone:max-h-[min(100%,96dvh)] sm:max-h-[90dvh] sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">

@@ -2140,11 +2140,11 @@ export function DividendsView() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="forecast-modal-title"
-          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain bg-ink/35 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain bg-ink/35 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-[1px] max-sm:standalone:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:items-center sm:p-4"
           onClick={() => setEditingTarget(null)}
         >
           <div
-            className="max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl sm:max-h-[90dvh] sm:max-w-md sm:rounded-2xl sm:p-6"
+            className="max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl max-sm:standalone:max-h-[min(100%,96dvh)] sm:max-h-[90dvh] sm:max-w-md sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
@@ -2444,11 +2444,11 @@ export function DividendsView() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-dividend-title"
-          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain bg-ink/35 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-[1px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex h-dvh items-end justify-center overflow-hidden overscroll-contain bg-ink/35 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-[1px] max-sm:standalone:pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] sm:items-center sm:p-4"
           onClick={() => setShowAddModal(false)}
         >
           <div
-            className="max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl sm:max-h-[90dvh] sm:max-w-lg sm:rounded-2xl sm:p-6"
+            className="max-h-[min(100%,85dvh)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border border-hairline bg-card px-5 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-xl max-sm:standalone:max-h-[min(100%,96dvh)] sm:max-h-[90dvh] sm:max-w-lg sm:rounded-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
