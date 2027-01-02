@@ -303,4 +303,45 @@ describe("DriveSyncEngine", () => {
     expect(h.engine.getSnapshot().status).toBe("disabled");
     expect(h.storage.getSyncMeta().updatedAt).toBe(7_777);
   });
+
+  it("ignores in-flight download results after disconnectSync or disableSync", async () => {
+    for (const cancelMode of ["disconnect", "disable"] as const) {
+      let resolveDownload!: (doc: DriveSyncDocument) => void;
+      const pendingDownload = new Promise<DriveSyncDocument>((resolve) => {
+        resolveDownload = resolve;
+      });
+
+      const h = createHarness({
+        localDoc: makeDoc(1_000, "local"),
+        initialConfig: { syncEnabled: true, driveFileId: "file-99" },
+      });
+      vi.mocked(h.driveClient.findSyncFile).mockResolvedValue({
+        id: "file-99",
+        name: "kabu-log-folio-data.json",
+      });
+      vi.mocked(h.driveClient.downloadSyncFile).mockReturnValue(pendingDownload);
+
+      const syncPromise = h.engine.syncNow();
+      await vi.waitFor(() => {
+        expect(h.driveClient.downloadSyncFile).toHaveBeenCalledTimes(1);
+      });
+
+      if (cancelMode === "disconnect") {
+        await h.engine.disconnectSync();
+      } else {
+        h.engine.disableSync();
+      }
+
+      resolveDownload(makeDoc(9_999, "remote-should-not-apply"));
+      const result = await syncPromise;
+
+      expect(result).toBe(false);
+      expect(h.appliedDocs).toHaveLength(0);
+      expect(h.getConfig().syncEnabled).toBe(false);
+      expect(h.engine.getSnapshot()).toMatchObject({
+        syncEnabled: false,
+        status: "disabled",
+      });
+    }
+  });
 });

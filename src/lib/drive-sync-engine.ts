@@ -114,7 +114,12 @@ export class DriveSyncEngine {
   private snapshot: DriveSyncStatusSnapshot;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightSync: Promise<boolean> | null = null;
+  private syncEpoch = 0;
   private disposed = false;
+
+  private isStaleEpoch(epoch: number): boolean {
+    return this.disposed || epoch !== this.syncEpoch;
+  }
 
   constructor(options: DriveSyncEngineOptions) {
     this.auth = options.auth;
@@ -273,8 +278,10 @@ export class DriveSyncEngine {
 
     this.clearDebounceTimer();
 
+    const epoch = this.syncEpoch;
     const run = async (): Promise<boolean> => {
       if (!this.isOnline()) {
+        if (this.isStaleEpoch(epoch)) return false;
         this.updateSnapshot({
           status: "error",
           errorCode: "OFFLINE",
@@ -299,8 +306,11 @@ export class DriveSyncEngine {
           prompt: options?.prompt ?? "",
           forceRefresh: options?.interactive === true && options?.prompt === "consent",
         });
+        if (this.isStaleEpoch(epoch)) return false;
 
         const remoteMeta = await this.driveClient.findSyncFile(accessToken);
+        if (this.isStaleEpoch(epoch)) return false;
+
         const localDoc = this.getLocalDocument();
         let remoteDoc: DriveSyncDocument | null = null;
 
@@ -320,6 +330,7 @@ export class DriveSyncEngine {
               throw error;
             }
           }
+          if (this.isStaleEpoch(epoch)) return false;
         }
 
         const resolution = resolveSyncConflict(
@@ -330,6 +341,7 @@ export class DriveSyncEngine {
         let finalFileId: string | null = remoteMeta?.id ?? null;
 
         if (resolution === "apply_remote" && remoteDoc) {
+          if (this.isStaleEpoch(epoch)) return false;
           const applyResult = this.applyRemoteDocument(remoteDoc);
           if (!applyResult.ok) {
             throw new DriveSyncError(
@@ -339,12 +351,16 @@ export class DriveSyncEngine {
             );
           }
         } else if (resolution === "upload_local") {
+          if (this.isStaleEpoch(epoch)) return false;
           finalFileId = await this.uploadDocumentWithFallback(
             accessToken,
             remoteMeta?.id ?? null,
             localDoc,
           );
+          if (this.isStaleEpoch(epoch)) return false;
         }
+
+        if (this.isStaleEpoch(epoch)) return false;
 
         const syncedAt = this.now();
         this.storage.setSyncConfig({
@@ -371,6 +387,7 @@ export class DriveSyncEngine {
         });
         return true;
       } catch (error) {
+        if (this.isStaleEpoch(epoch)) return false;
         this.handleError(error, {
           revertEnableOnCancel: options?.interactive === true && !this.storage.getSyncConfig().syncEnabled,
         });
@@ -378,18 +395,22 @@ export class DriveSyncEngine {
       }
     };
 
-    this.inFlightSync = run().finally(() => {
-      this.inFlightSync = null;
+    const syncPromise = run().finally(() => {
+      if (this.inFlightSync === syncPromise) {
+        this.inFlightSync = null;
+      }
     });
+    this.inFlightSync = syncPromise;
 
-    return this.inFlightSync;
+    return syncPromise;
   }
 
   private async pushLocal(): Promise<boolean> {
+    const startEpoch = this.syncEpoch;
     if (this.inFlightSync) {
       await this.inFlightSync;
     }
-    if (this.disposed) return false;
+    if (this.isStaleEpoch(startEpoch)) return false;
     if (!this.auth.isConfigured() || !this.storage.getSyncConfig().syncEnabled) {
       this.updateSnapshot({ pendingPush: false });
       return false;
@@ -406,6 +427,7 @@ export class DriveSyncEngine {
       return false;
     }
 
+    const epoch = this.syncEpoch;
     const run = async (): Promise<boolean> => {
       this.updateSnapshot({
         status: "syncing",
@@ -417,19 +439,25 @@ export class DriveSyncEngine {
 
       try {
         const accessToken = await this.auth.requestAccessToken({ prompt: "" });
+        if (this.isStaleEpoch(epoch)) return false;
+
         const localDoc = this.getLocalDocument();
         let targetFileId = this.storage.getSyncConfig().driveFileId;
 
         if (!targetFileId) {
           const found = await this.driveClient.findSyncFile(accessToken);
+          if (this.isStaleEpoch(epoch)) return false;
           targetFileId = found?.id ?? null;
         }
 
+        if (this.isStaleEpoch(epoch)) return false;
         const savedFileId = await this.uploadDocumentWithFallback(
           accessToken,
           targetFileId,
           localDoc,
         );
+        if (this.isStaleEpoch(epoch)) return false;
+
         const syncedAt = this.now();
         this.storage.setSyncConfig({
           lastSyncedAt: syncedAt,
@@ -447,16 +475,20 @@ export class DriveSyncEngine {
         });
         return true;
       } catch (error) {
+        if (this.isStaleEpoch(epoch)) return false;
         this.handleError(error);
         return false;
       }
     };
 
-    this.inFlightSync = run().finally(() => {
-      this.inFlightSync = null;
+    const syncPromise = run().finally(() => {
+      if (this.inFlightSync === syncPromise) {
+        this.inFlightSync = null;
+      }
     });
+    this.inFlightSync = syncPromise;
 
-    return this.inFlightSync;
+    return syncPromise;
   }
 
   schedulePush(): void {
@@ -493,7 +525,11 @@ export class DriveSyncEngine {
       needsReauth: false,
     });
 
+    const epoch = this.syncEpoch;
     const ok = await this.syncNow({ interactive: true, prompt: "" });
+    if (this.isStaleEpoch(epoch)) {
+      return false;
+    }
     if (!ok) {
       const currentConfig = this.storage.getSyncConfig();
       if (!currentConfig.syncEnabled && this.snapshot.syncEnabled) {
@@ -505,6 +541,8 @@ export class DriveSyncEngine {
   }
 
   disableSync(): void {
+    this.syncEpoch += 1;
+    this.inFlightSync = null;
     this.clearDebounceTimer();
     this.storage.setSyncConfig({ syncEnabled: false });
     this.updateSnapshot({
@@ -518,8 +556,9 @@ export class DriveSyncEngine {
   }
 
   async disconnectSync(): Promise<void> {
+    this.syncEpoch += 1;
+    this.inFlightSync = null;
     this.clearDebounceTimer();
-    await this.auth.revokeAccessToken();
     this.storage.setSyncConfig({
       syncEnabled: false,
       lastSyncedAt: null,
@@ -535,6 +574,7 @@ export class DriveSyncEngine {
       needsReauth: false,
       pendingPush: false,
     });
+    await this.auth.revokeAccessToken();
   }
 
   cancelPendingPush(): void {
@@ -545,6 +585,8 @@ export class DriveSyncEngine {
   }
 
   dispose(): void {
+    this.syncEpoch += 1;
+    this.inFlightSync = null;
     this.disposed = true;
     this.clearDebounceTimer();
   }

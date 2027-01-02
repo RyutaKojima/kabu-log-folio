@@ -1743,9 +1743,32 @@ function maskSingleCell(rawCell: string, isFirstCol: boolean): string {
   return "<テキスト>";
 }
 
+function isDataLikeCell(rawCell: string): boolean {
+  const trimmed = rawCell.trim();
+  if (!trimmed) return false;
+  const half = toHalfWidth(trimmed);
+  if (/^\d{2,4}[/.-]\d{1,2}[/.-]\d{1,2}/.test(half)) return true;
+  if (
+    /^[+−-]?[¥￥$]?[\d,]+(?:\.\d+)?\s*(%|％|口|株|円|USD|JPY)?$/i.test(half)
+  ) {
+    return true;
+  }
+  if (/^[0-9]{4}$/.test(half)) return true;
+  if (/^[0-9][0-9A-Za-z]{3}$/.test(half)) return true;
+  if (/^[0-9A-Za-z]{8}$/.test(half)) return true;
+  if (/^[A-Z]{1,5}(?:\.[A-Z])?$/.test(half)) return true;
+  if (/^[0-9][0-9A-Za-z]{3}[\s:/-]+.+$/.test(half)) return true;
+  return false;
+}
+
 function isLikelyHeaderRow(cols: string[]): boolean {
   const nonEmpty = cols.filter((c) => c.trim() !== "");
   if (nonEmpty.length < 3) return false;
+
+  if (nonEmpty.some((col) => isDataLikeCell(col))) {
+    return false;
+  }
+
   const headerKeywords = [
     "銘柄",
     "ファンド",
@@ -1766,14 +1789,18 @@ function isLikelyHeaderRow(cols: string[]): boolean {
     "前日比",
     "取引",
   ];
+  const dataValuePrefixRe =
+    /^(特定|一般|nisa|旧nisa|ジュニアnisa|つみたて|成長|現物買|現物売|売却|買付)/i;
   let hits = 0;
   for (const col of nonEmpty) {
     const norm = normalizeHeaderToken(col);
+    if (norm.length > 16 || /\d/.test(norm)) continue;
+    if (dataValuePrefixRe.test(norm) && !norm.endsWith("日")) continue;
     if (headerKeywords.some((kw) => norm.includes(normalizeHeaderToken(kw)))) {
       hits += 1;
     }
   }
-  return hits >= 2;
+  return hits >= 2 && hits / nonEmpty.length >= 0.4;
 }
 
 export function buildMaskedCsvStructureSummary(params: {
@@ -1822,7 +1849,16 @@ export function buildMaskedCsvStructureSummary(params: {
 
     // 2. Table header row
     if (isLikelyHeaderRow(cols)) {
-      lines.push(`[L${rowNo} ヘッダー(${cols.length}列)] ${cols.join(" | ")}`);
+      const formatted = cols.map((c, idx) => {
+        const trimmed = c.trim();
+        if (!trimmed) return c;
+        const half = toHalfWidth(trimmed);
+        if (half.length <= 20 && !/\d/.test(half) && !isDataLikeCell(c)) {
+          return c;
+        }
+        return maskSingleCell(c, idx === 0);
+      });
+      lines.push(`[L${rowNo} ヘッダー(${cols.length}列)] ${formatted.join(" | ")}`);
       samplesInCurrentBlock = 0;
       totalShownInCurrentBlock = false;
       seenAnyTable = true;

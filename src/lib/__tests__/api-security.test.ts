@@ -14,6 +14,7 @@ describe("api-security", () => {
     resetRateLimiterForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   describe("toValidatedYahooTicker", () => {
@@ -83,6 +84,39 @@ describe("api-security", () => {
       if (!res.ok) {
         expect(res.response.status).toBe(413);
       }
+    });
+
+    it("cancels chunked ReadableStream without Content-Length as soon as maxBytes is exceeded", async () => {
+      const encoder = new TextEncoder();
+      let pulls = 0;
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(encoder.encode("a".repeat(60)));
+          if (pulls >= 10) {
+            controller.close();
+          }
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+
+      const req = new NextRequest("https://example.com/api/quotes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as ConstructorParameters<typeof NextRequest>[1]);
+
+      const res = await parseJsonObjectBody(req, 100);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.response.status).toBe(413);
+      }
+      expect(cancelled).toBe(true);
+      expect(pulls).toBeLessThan(10);
     });
   });
 
@@ -188,6 +222,81 @@ describe("api-security", () => {
       });
       expect(blocked?.status).toBe(429);
       expect(Number(blocked?.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    });
+
+    it("ignores spoofed proxy IP headers by default to prevent rate-limit bypass", () => {
+      vi.stubEnv("VERCEL", "");
+      vi.stubEnv("TRUST_PROXY_HEADERS", "");
+      const makeSpoofedReq = (headers: Record<string, string>) =>
+        new NextRequest("https://app.example/api/quotes", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...headers,
+          },
+        });
+
+      expect(
+        guardApiRequest(makeSpoofedReq({ "x-real-ip": "198.51.100.1" }), {
+          routeKey: "test:spoof",
+          maxRequests: 2,
+          requireJsonContentType: true,
+        }),
+      ).toBeNull();
+      expect(
+        guardApiRequest(
+          makeSpoofedReq({ "x-forwarded-for": "198.51.100.2" }),
+          {
+            routeKey: "test:spoof",
+            maxRequests: 2,
+            requireJsonContentType: true,
+          },
+        ),
+      ).toBeNull();
+      expect(
+        guardApiRequest(
+          makeSpoofedReq({ "x-vercel-forwarded-for": "198.51.100.3" }),
+          {
+            routeKey: "test:spoof",
+            maxRequests: 2,
+            requireJsonContentType: true,
+          },
+        )?.status,
+      ).toBe(429);
+    });
+
+    it("uses x-vercel-forwarded-for per client IP when VERCEL=1", () => {
+      vi.stubEnv("VERCEL", "1");
+      const makeReq = (ip: string) =>
+        new NextRequest("https://app.example/api/quotes", {
+          method: "POST",
+          headers: {
+            "x-vercel-forwarded-for": ip,
+            "content-type": "application/json",
+          },
+        });
+
+      expect(
+        guardApiRequest(makeReq("203.0.113.1"), {
+          routeKey: "test:vercel",
+          maxRequests: 1,
+          requireJsonContentType: true,
+        }),
+      ).toBeNull();
+      expect(
+        guardApiRequest(makeReq("203.0.113.1"), {
+          routeKey: "test:vercel",
+          maxRequests: 1,
+          requireJsonContentType: true,
+        })?.status,
+      ).toBe(429);
+      expect(
+        guardApiRequest(makeReq("203.0.113.2"), {
+          routeKey: "test:vercel",
+          maxRequests: 1,
+          requireJsonContentType: true,
+        }),
+      ).toBeNull();
     });
   });
 

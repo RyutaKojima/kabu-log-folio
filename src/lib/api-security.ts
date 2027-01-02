@@ -74,6 +74,50 @@ export type ParseJsonBodyResult =
   | { ok: true; body: Record<string, unknown> }
   | { ok: false; response: NextResponse };
 
+class PayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+async function readStreamBytesWithLimit(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  errorMessage: string,
+): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError(errorMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors after cancellation
+    }
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
 export async function parseJsonObjectBody(
   request: NextRequest,
   maxBytes = 64 * 1024,
@@ -82,6 +126,7 @@ export async function parseJsonObjectBody(
   if (contentLengthRaw !== null) {
     const contentLength = Number(contentLengthRaw);
     if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await request.body?.cancel().catch(() => {});
       return {
         ok: false,
         response: NextResponse.json(
@@ -92,10 +137,7 @@ export async function parseJsonObjectBody(
     }
   }
 
-  let rawText: string;
-  try {
-    rawText = await request.text();
-  } catch {
+  if (!request.body) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -105,15 +147,41 @@ export async function parseJsonObjectBody(
     };
   }
 
-  if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
+  let bytes: Uint8Array;
+  try {
+    if (typeof request.body.getReader === "function") {
+      bytes = await readStreamBytesWithLimit(
+        request.body,
+        maxBytes,
+        "リクエストサイズが大きすぎます。",
+      );
+    } else {
+      const buffer = new Uint8Array(await request.arrayBuffer());
+      if (buffer.byteLength > maxBytes) {
+        throw new PayloadTooLargeError("リクエストサイズが大きすぎます。");
+      }
+      bytes = buffer;
+    }
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: "リクエストサイズが大きすぎます。" },
+          { status: 413, headers: { "Cache-Control": "private, no-store" } },
+        ),
+      };
+    }
     return {
       ok: false,
       response: NextResponse.json(
-        { error: "リクエストサイズが大きすぎます。" },
-        { status: 413, headers: { "Cache-Control": "private, no-store" } },
+        { error: "不正なリクエスト形式です。" },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } },
       ),
     };
   }
+
+  const rawText = new TextDecoder("utf-8").decode(bytes);
 
   let parsed: unknown;
   try {
@@ -188,22 +256,42 @@ function getAllowedOrigins(request: NextRequest): Set<string> {
 }
 
 function getClientIp(request: NextRequest): string {
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
+  if (process.env.VERCEL === "1") {
+    const vercelFwd = request.headers
+      .get("x-vercel-forwarded-for")
+      ?.split(",")[0]
+      ?.trim();
+    if (vercelFwd) return vercelFwd;
 
-  const vercelFwd = request.headers
-    .get("x-vercel-forwarded-for")
-    ?.split(",")[0]
-    ?.trim();
-  if (vercelFwd) return vercelFwd;
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
 
-  const forwardedFor = request.headers
-    .get("x-forwarded-for")
-    ?.split(",")[0]
-    ?.trim();
-  if (forwardedFor) return forwardedFor;
+    const forwardedFor = request.headers
+      .get("x-forwarded-for")
+      ?.split(",")[0]
+      ?.trim();
+    if (forwardedFor) return forwardedFor;
 
-  return "unknown";
+    return "direct";
+  }
+
+  if (
+    process.env.TRUST_PROXY_HEADERS === "true" ||
+    process.env.TRUST_PROXY_HEADERS === "1"
+  ) {
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
+
+    const forwardedFor = request.headers
+      .get("x-forwarded-for")
+      ?.split(",")[0]
+      ?.trim();
+    if (forwardedFor) return forwardedFor;
+
+    return "direct";
+  }
+
+  return "direct";
 }
 
 function pruneRateLimitStore(now: number, windowMs: number): void {
@@ -386,36 +474,11 @@ export async function readResponseBytesWithLimit(
   }
 
   if (res.body && typeof res.body.getReader === "function") {
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new Error("レスポンスサイズが上限を超えています。");
-        }
-        chunks.push(value);
-      }
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore release errors after cancellation
-      }
-    }
-
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return merged;
+    return readStreamBytesWithLimit(
+      res.body,
+      maxBytes,
+      "レスポンスサイズが上限を超えています。",
+    );
   }
 
   const buffer = new Uint8Array(await res.arrayBuffer());

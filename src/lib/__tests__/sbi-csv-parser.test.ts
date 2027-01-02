@@ -3,6 +3,7 @@ import {
   SAMPLE_SBI_DIVIDENDS_CSV,
   SAMPLE_SBI_HOLDINGS_CSV,
   SAMPLE_SBI_TRADES_CSV,
+  buildMaskedCsvStructureSummary,
   decodeCsvBytes,
   detectSbiCsvKind,
   parseSbiDividendsCsv,
@@ -87,5 +88,30 @@ describe("sbi-csv-parser", () => {
     expect(res.kind).toBe("SBI_DIVIDENDS");
     expect(res.errorCount).toBe(0);
     expect(res.validCount).toBe(3);
+  });
+
+  it("masks fund data rows containing ファンド and 特定預り instead of treating them as headers", () => {
+    const csv = [
+      "ファンド名,預り区分,約定日,数量,基準価額,受渡金額",
+      "シークレット全世界株式インデックス・ファンド,特定預り,2026/04/01,120000,25432,305184",
+    ].join("\n");
+
+    const summary = buildMaskedCsvStructureSummary({
+      rawText: csv,
+      encoding: "UTF-8",
+      detectedFormat: "SBI証券 テストCSV",
+      validCount: 1,
+      errorCount: 0,
+    });
+
+    expect(summary).toContain("[L1 ヘッダー(6列)] ファンド名 | 預り区分 | 約定日 | 数量 | 基準価額 | 受渡金額");
+    expect(summary).toContain("[L2 例1]");
+    expect(summary).not.toContain("[L2 ヘッダー");
+    expect(summary).not.toContain("シークレット全世界株式インデックス・ファンド");
+    expect(summary).not.toContain("2026/04/01");
+    expect(summary).not.toContain("120000");
+    expect(summary).not.toContain("25432");
+    expect(summary).not.toContain("305184");
+    expect(summary).toContain("YYYY/MM/DD");
   });
 });

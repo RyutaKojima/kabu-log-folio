@@ -389,18 +389,23 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   };
 
-  const executeConfirmedAction = () => {
-    if (confirmAction === "clear") {
-      if (driveSyncEnabled) {
-        void disconnectSync();
+  const executeConfirmedAction = async () => {
+    const action = confirmAction;
+    setConfirmAction(null);
+    if (action === "clear") {
+      if (driveSyncEnabled || driveSyncStatus === "syncing") {
+        try {
+          await disconnectSync();
+        } catch {
+          // Ignore token revoke errors so local deletion still completes
+        }
       }
       clearAllData({ clearSnapshots: true });
       flashStatus("全クリア済");
-    } else if (confirmAction === "reset") {
+    } else if (action === "reset") {
       resetDemoData();
       flashStatus("サンプル復元");
     }
-    setConfirmAction(null);
   };
 
   const startFxEdit = () => {
